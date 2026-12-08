@@ -57,6 +57,48 @@ namespace UWUVCI_AIO_WPF
         static string code = null;
         static MainViewModel mvvm;
         private static bool IsNativeWindows = !MacLinuxHelper.IsRunningUnderWineOrSimilar();
+        private static bool IsLinuxHost = MacLinuxHelper.IsRunningOnLinux();
+
+        private static void RunWit(string arguments, bool debug, string functionName, string helperDir = "")
+        {
+            RunWitOrWstrt("wit", "wit.exe", "wit-linux", arguments, debug, functionName, helperDir);
+        }
+
+        private static void RunWstrt(string arguments, bool debug, string functionName, string helperDir = "")
+        {
+            RunWitOrWstrt("wstrt", "wstrt.exe", "wstrt-linux", arguments, debug, functionName, helperDir);
+        }
+
+        private static void RunWitOrWstrt(string logicalName, string windowsExe, string linuxBinary, string arguments, bool debug, string functionName, string helperDir)
+        {
+            if (IsNativeWindows)
+            {
+                using var proc = new Process();
+                if (!debug)
+                    proc.StartInfo.WindowStyle = ProcessWindowStyle.Hidden;
+                proc.StartInfo.FileName = Path.Combine(toolsPath, windowsExe);
+                proc.StartInfo.Arguments = arguments;
+                proc.Start();
+                proc.WaitForExit();
+                return;
+            }
+
+            if (IsLinuxHost)
+            {
+                string linuxToolPath = Path.Combine(toolsPath, linuxBinary);
+                if (!File.Exists(linuxToolPath))
+                {
+                    Directory.CreateDirectory(toolsPath);
+                    MainViewModel.DownloadTool(linuxBinary, mvvm);
+                }
+
+                if (!MacLinuxHelper.RunLinuxNativeTool(linuxToolPath, arguments, toolsPath, debug))
+                    throw new Exception($"{functionName}: Failed to execute native Linux {linuxBinary}.");
+                return;
+            }
+
+            MacLinuxHelper.PrepareAndInformUserOnUWUVCIHelper(functionName, logicalName, arguments, helperDir);
+        }
 
         /*
          * GameConsole: Can either be NDS, N64, GBA, NES, SNES or TG16
@@ -444,52 +486,16 @@ namespace UWUVCI_AIO_WPF
 
         private static void SharedWitAndNFS2ISO2NFS(string savedir, MainViewModel mvm, string functionName)
         {
-            if (IsNativeWindows)
+            RunWit($"copy \"{Path.Combine(tempPath, "TempBase")}\" --DEST \"{Path.Combine(tempPath, "game.iso")}\" -ovv --links --iso", mvm.debug, functionName);
+            if (!File.Exists(Path.Combine(tempPath, "game.iso")))
             {
-                using (Process wit = new Process())
-                {
-                    if (!mvm.debug)
-                        wit.StartInfo.WindowStyle = ProcessWindowStyle.Hidden;
-
-                    wit.StartInfo.FileName = Path.Combine(toolsPath, "wit.exe");
-                    wit.StartInfo.Arguments = $"copy \"{Path.Combine(tempPath, "TempBase")}\" --DEST \"{Path.Combine(tempPath, "game.iso")}\" -ovv --links --iso";
-                    wit.Start();
-                    wit.WaitForExit();
-                }
-
-                //Thread.Sleep(6000);
-                if (!File.Exists(Path.Combine(tempPath, "game.iso")))
-                {
-                    Console.Clear();
-
-                    throw new Exception("Wii: An error occured while Creating the ISO");
-                }
-
-                mvvm.Progress = 50;
-
-                mvm.msg = "Replacing TIK and TMD...";
-                using Process extract = new Process();
-                if (!mvm.debug)
-                    extract.StartInfo.WindowStyle = ProcessWindowStyle.Hidden;
-
-                extract.StartInfo.FileName = Path.Combine(toolsPath, "wit.exe");
-                extract.StartInfo.Arguments = $"extract \"{Path.Combine(tempPath, "game.iso")}\" --psel data --files +tmd.bin --files +ticket.bin --DEST \"{Path.Combine(tempPath, "TIKTMD")}\" -vv1";
-                extract.Start();
-                extract.WaitForExit();
+                Console.Clear();
+                throw new Exception("Wii: An error occured while Creating the ISO");
             }
-            else
-            {
-                string[] args = {
-                    $"copy \"{Path.Combine(tempPath, "TempBase")}\" --DEST \"{Path.Combine(tempPath, "game.iso")}\" -ovv --links --iso",
-                    $"extract \"{Path.Combine(tempPath, "game.iso")}\" --psel data --files +tmd.bin --files +ticket.bin --DEST \"{Path.Combine(tempPath, "TIKTMD")}\" -vv1"
-                };
 
-                foreach (var arg in args)
-                    MacLinuxHelper.WriteFailedStepToJson(functionName, "wit", arg, string.Empty);
-
-                MacLinuxHelper.DisplayMessageBoxAboutTheHelper();
-
-            }
+            mvvm.Progress = 50;
+            mvm.msg = "Replacing TIK and TMD...";
+            RunWit($"extract \"{Path.Combine(tempPath, "game.iso")}\" --psel data --files +tmd.bin --files +ticket.bin --DEST \"{Path.Combine(tempPath, "TIKTMD")}\" -vv1", mvm.debug, functionName);
 
             if (functionName == "GCN")
             {
@@ -628,18 +634,7 @@ namespace UWUVCI_AIO_WPF
 
                 var witArgs = $"patch \"{mainDolPath}\"" + stringBuilder.ToString();
 
-                if (IsNativeWindows)
-                {
-                    using var unpack = new Process();
-                    unpack.StartInfo.FileName = Path.Combine(toolsPath, "wstrt.exe");
-                    unpack.StartInfo.Arguments = witArgs;
-                    unpack.Start();
-                    unpack.WaitForExit();
-                }
-                else
-                {
-                    MacLinuxHelper.PrepareAndInformUserOnUWUVCIHelper(consoleName, "wstrt", witArgs, toolsPath);
-                }
+                RunWstrt(witArgs, mvvm != null && mvvm.debug, consoleName, toolsPath);
             }
             else
             {
@@ -686,29 +681,15 @@ namespace UWUVCI_AIO_WPF
             else if (mvm.NKITFLAG || romPath.Contains("nkit") || new FileInfo(romPath).Extension.Contains("wbfs"))
             {
                 witArgs = $"copy --source \"{romPath}\" --dest \"{Path.Combine(tempPath, "pre.iso")}\" -I";
-                if (IsNativeWindows)
-                {
-                    if (mvm.NKITFLAG || romPath.Contains("nkit"))
-                        mvm.msg = "Converting NKIT to ISO";
-                    else
-                        mvm.msg = "Converting WBFS to ISO...";
-
-                    using Process toiso = new Process();
-
-                    if (!mvm.debug)
-                        toiso.StartInfo.WindowStyle = ProcessWindowStyle.Hidden;
-
-                    toiso.StartInfo.FileName = Path.Combine(toolsPath, "wit.exe");
-                    toiso.StartInfo.Arguments = witArgs;
-
-                    toiso.Start();
-                    toiso.WaitForExit();
-                }
+                if (mvm.NKITFLAG || romPath.Contains("nkit"))
+                    mvm.msg = "Converting NKIT to ISO";
                 else
-                    MacLinuxHelper.PrepareAndInformUserOnUWUVCIHelper("Wii", "wit", witArgs, toolsPath);
+                    mvm.msg = "Converting WBFS to ISO...";
+
+                RunWit(witArgs, mvm.debug, "Wii", toolsPath);
 
                 if (!new FileInfo(romPath).Extension.Contains("wbfs"))
-                    if (!File.Exists(Path.Combine(toolsPath, "pre.iso")))
+                    if (!File.Exists(Path.Combine(tempPath, "pre.iso")))
                         throw new Exception("nkit");
 
                 mvm.Progress = 15;
@@ -769,20 +750,8 @@ namespace UWUVCI_AIO_WPF
                 mvm.msg = "Trimming ROM...";
             }
 
-            if (IsNativeWindows)
-            {
-                using Process trimm = new Process();
-                if (!mvm.debug)
-                    trimm.StartInfo.WindowStyle = ProcessWindowStyle.Hidden;
-
-                trimm.StartInfo.FileName = Path.Combine(toolsPath, "wit.exe");
-                trimm.StartInfo.Arguments = witArgs;
-                trimm.Start();
-                trimm.WaitForExit();
-                mvm.Progress = 30;
-            }
-            else
-                MacLinuxHelper.PrepareAndInformUserOnUWUVCIHelper("Wii", "wit", witArgs, toolsPath);
+            RunWit(witArgs, mvm.debug, "Wii", toolsPath);
+            mvm.Progress = 30;
 
             GctPatch(mvm, "Wii", Path.Combine(tempPath, "pre.iso"));
 
@@ -866,19 +835,7 @@ namespace UWUVCI_AIO_WPF
                 witArgs = $"copy \"{tempFolder}\" --DEST \"{Path.Combine(tempPath, "game.iso")}\" -ovv --links --iso";
             }
 
-            if (IsNativeWindows)
-            {
-                using Process repack = new Process();
-                if (!mvm.debug)
-                    repack.StartInfo.WindowStyle = ProcessWindowStyle.Hidden;
-
-                repack.StartInfo.FileName = Path.Combine(toolsPath, "wit.exe");
-                repack.StartInfo.Arguments = witArgs;
-                repack.Start();
-                repack.WaitForExit();
-            }
-            else
-                MacLinuxHelper.PrepareAndInformUserOnUWUVCIHelper("Wii", "wit", witArgs, toolsPath);
+            RunWit(witArgs, mvm.debug, "Wii", toolsPath);
 
 
             Directory.Delete(Path.Combine(tempPath, "TEMP"), true);
@@ -890,19 +847,7 @@ namespace UWUVCI_AIO_WPF
             var gameIso = Path.Combine(tempPath, "game.iso");
             witArgs = $"extract \"{gameIso}\" --psel data --files +tmd.bin --files +ticket.bin --DEST \"{Path.Combine(tempPath, "TIKTMD")}\" -vv1";
 
-            if (IsNativeWindows)
-            {
-                using Process extract = new Process();
-                if (!mvm.debug)
-                    extract.StartInfo.WindowStyle = ProcessWindowStyle.Hidden;
-
-                extract.StartInfo.FileName = Path.Combine(toolsPath, "wit.exe");
-                extract.StartInfo.Arguments = witArgs;
-                extract.Start();
-                extract.WaitForExit();
-            }
-            else
-                MacLinuxHelper.PrepareAndInformUserOnUWUVCIHelper("Wii", "wit", witArgs, toolsPath);
+            RunWit(witArgs, mvm.debug, "Wii", toolsPath);
 
             foreach (string sFile in Directory.GetFiles(Path.Combine(baseRomPath, "code"), "rvlt.*"))
                 File.Delete(sFile);
@@ -1206,26 +1151,7 @@ namespace UWUVCI_AIO_WPF
                 }
             }
             var args = $"copy \"{Path.Combine(tempPath, "TempBase")}\" --DEST \"{Path.Combine(tempPath, "game.iso")}\" -ovv --links --iso";
-            if (IsNativeWindows)
-            {
-                using (Process wit = new Process())
-                {
-                    if (!mvm.debug)
-                    {
-
-                        wit.StartInfo.WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden;
-                    }
-                    wit.StartInfo.FileName = Path.Combine(toolsPath, "wit.exe");
-                    wit.StartInfo.Arguments = args;
-                    wit.Start();
-                    wit.WaitForExit();
-                }
-            }
-            else
-            {
-                MacLinuxHelper.WriteFailedStepToJson("GCN","wit", args, string.Empty);
-                MacLinuxHelper.DisplayMessageBoxAboutTheHelper();
-            }
+            RunWit(args, mvm.debug, "GCN");
 
             //Thread.Sleep(6000);
             if (!File.Exists(Path.Combine(tempPath, "game.iso")))
@@ -1258,25 +1184,7 @@ namespace UWUVCI_AIO_WPF
             mvm.msg = "Replacing TIK and TMD...";
 
             args = $"extract \"{Path.Combine(tempPath, "game.iso")}\" --psel data --files +tmd.bin --files +ticket.bin --DEST \"{Path.Combine(tempPath, "TIKTMD")}\" -vv1";
-            if (IsNativeWindows)
-            {
-                using (Process extract = new Process())
-                {
-                    if (!mvm.debug)
-                    {
-                        extract.StartInfo.WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden;
-                    }
-                    extract.StartInfo.FileName = Path.Combine(toolsPath, "wit.exe");
-                    extract.StartInfo.Arguments = args;
-                    extract.Start();
-                    extract.WaitForExit();
-                }
-            }
-            else
-            {
-                MacLinuxHelper.WriteFailedStepToJson("GCN", "wit", args, string.Empty);
-                MacLinuxHelper.DisplayMessageBoxAboutTheHelper();
-            }
+            RunWit(args, mvm.debug, "GCN");
             foreach (string sFile in Directory.GetFiles(Path.Combine(baseRomPath, "code"), "rvlt.*"))
             {
                 File.Delete(sFile);

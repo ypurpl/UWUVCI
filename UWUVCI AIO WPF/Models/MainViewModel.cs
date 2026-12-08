@@ -1838,6 +1838,8 @@ namespace UWUVCI_AIO_WPF
                     using var client = new WebClient();
                     client.DownloadFile(getDownloadLink(name, true), name);
                 } while (!ToolCheck.IsToolRight(name));
+                if (ToolCheck.IsLinuxNativeTool(name) && MacLinuxHelper.IsRunningOnLinux())
+                    MacLinuxHelper.EnsureLinuxExecutable(name);
             }
             catch (Exception e)
             {
@@ -1856,6 +1858,9 @@ namespace UWUVCI_AIO_WPF
         }
         private static string getDownloadLink(string toolname, bool tool)
         {
+            if (tool && ToolCheck.IsLinuxNativeTool(toolname))
+                return ToolCheck.GetToolDownloadUrl(toolname);
+
             try
             {
                 bool ok = false;
@@ -1927,7 +1932,7 @@ namespace UWUVCI_AIO_WPF
             }
             else
             {
-                Directory.CreateDirectory($@"{Directory.GetCurrentDirectory()}bin\\Tools");
+                Directory.CreateDirectory(Path.Combine(Directory.GetCurrentDirectory(), "bin", "Tools"));
                 InjcttoolCheck();
             }
         }

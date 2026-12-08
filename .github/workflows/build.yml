@@ -1,0 +1,27 @@
+name: Build UWUVCI (Linux Patched)
+
+on:
+  push:
+    branches: [master, main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: nuget/setup-nuget@v2
+      - uses: microsoft/setup-msbuild@v2
+
+      - name: Restore NuGet packages
+        run: nuget restore "UWUVCI AIO WPF.sln"
+
+      - name: Build Release
+        run: msbuild "UWUVCI AIO WPF.sln" /p:Configuration=Release /p:Platform="Any CPU"
+
+      - name: Upload Release build
+        uses: actions/upload-artifact@v4
+        with:
+          name: uwuvci-linux-patched-release
+          path: UWUVCI AIO WPF/bin/Release/**

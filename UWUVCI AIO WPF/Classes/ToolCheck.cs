@@ -2,9 +2,11 @@
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
+using System.Linq;
 using System.Net;
 using System.Security.Cryptography;
 using System.Threading;
+using UWUVCI_AIO_WPF.Helpers;
 
 namespace UWUVCI_AIO_WPF.Classes
 {
@@ -12,6 +14,14 @@ namespace UWUVCI_AIO_WPF.Classes
     {
         static string FolderName = "bin\\Tools";
         public static string backupulr = @"https://github.com/Hotbrawl20/UWUVCI-Tools/raw/master/";
+        public const string NicoLinuxToolsUrl = @"https://github.com/NicoAICP/UWUVCI-Tools/raw/cd578d6e99f8ec5bbed2191767921792eba09854/";
+
+        private static readonly Dictionary<string, string> LinuxToolMd5Fallbacks = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            { "wit-linux", "6af25e230673f0d75d6f99924597d710" },
+            { "wstrt-linux", "13f77ab7853695b9dfd11272562d7086" }
+        };
+
         public static string[] ToolNames =
         {
             "N64Converter.exe",
@@ -62,6 +72,34 @@ namespace UWUVCI_AIO_WPF.Classes
             "cygncursesw-10.dll"
         };
 
+        static ToolCheck()
+        {
+            if (MacLinuxHelper.IsRunningOnLinux())
+            {
+                var tools = ToolNames.ToList();
+                if (!tools.Contains("wit-linux"))
+                    tools.Add("wit-linux");
+                if (!tools.Contains("wstrt-linux"))
+                    tools.Add("wstrt-linux");
+                ToolNames = tools.ToArray();
+            }
+        }
+
+        public static bool IsLinuxNativeTool(string name)
+        {
+            return name == "wit-linux" || name == "wstrt-linux";
+        }
+
+        public static string GetToolDownloadUrl(string name)
+        {
+            return IsLinuxNativeTool(name) ? NicoLinuxToolsUrl + name : backupulr + name;
+        }
+
+        public static string GetToolMd5Url(string name)
+        {
+            return GetToolDownloadUrl(name) + ".md5";
+        }
+
         public static bool DoesToolsFolderExist()
         {
             try
@@ -78,28 +116,31 @@ namespace UWUVCI_AIO_WPF.Classes
         {
             bool ret = false;
             var md5 = "";
+            string md5File = name + ".md5";
             try
             {
                 using (WebClient client = new WebClient())
                 {
-                    client.DownloadFile(backupulr + name + ".md5", name + ".md5");
+                    client.DownloadFile(GetToolMd5Url(name), md5File);
                 }
-
-                using StreamReader sr = new StreamReader(name + ".md5");
-                md5 = sr.ReadLine();
+                using StreamReader sr = new StreamReader(md5File);
+                md5 = sr.ReadLine()?.Trim();
             }
             catch (Exception ex)
             {
                 Console.WriteLine($"Error downloading MD5 file for {name}: {ex.Message}");
-                return false;  // Early return if MD5 file cannot be downloaded
+                if (!LinuxToolMd5Fallbacks.TryGetValue(Path.GetFileName(name), out md5))
+                    return false;  // Early return if MD5 file cannot be downloaded
+            }
+            finally
+            {
+                if (File.Exists(md5File))
+                    File.Delete(md5File);
             }
 
-            ret = CalculateMD5(name) == md5;
-            File.Delete(name + ".md5");
-
+            ret = string.Equals(CalculateMD5(name), md5, StringComparison.OrdinalIgnoreCase);
             return ret;
         }
-
 
         public static string CalculateMD5(string filename)
         {
@@ -113,26 +154,24 @@ namespace UWUVCI_AIO_WPF.Classes
         public static List<MissingTool> CheckForMissingTools()
         {
             List<MissingTool> missingTools = new List<MissingTool>();
-
             foreach (string toolName in ToolNames)
             {
                 string path = Path.Combine(FolderName, toolName);
-
                 // Check if the tool exists and has the right MD5 hash
                 if (!DoesToolExist(path))
                     missingTools.Add(new MissingTool(toolName, path));
             }
-
             return missingTools;
         }
-
 
         private static bool DoesToolExist(string path, int retryCount = 0)
         {
             const int MaxRetries = 3;  // Define a maximum number of retries
-
             if (!File.Exists(path))
                 return false;
+
+            if (IsLinuxNativeTool(Path.GetFileName(path)) && MacLinuxHelper.IsRunningOnLinux())
+                MacLinuxHelper.EnsureLinuxExecutable(path);
 
             if (path.ToLower().Contains("gba1.zip") || path.ToLower().Contains("gba2.zip"))
             {
@@ -159,7 +198,6 @@ namespace UWUVCI_AIO_WPF.Classes
             }
             return true;
         }
-
     }
 
     public class MissingTool
