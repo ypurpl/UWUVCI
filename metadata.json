@@ -1,8 +1,0 @@
-{
-  "name": "UWUVCI - Wii U Virtual Console Injector",
-  "description": "All-in-One Virtual Console Injector for Wii U supporting NDS, GBA, N64, SNES, NES, TurboGrafx-16, MSX, Wii, and GameCube.",
-  "prompt": "Wii U Virtual Console Injector web application ported from UWUVCI AIO WPF",
-  "capabilities": [
-    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
-  ]
-}

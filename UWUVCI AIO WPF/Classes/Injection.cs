@@ -1,4 +1,4 @@
-﻿using GameBaseClassLibrary;
+using GameBaseClassLibrary;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -56,8 +56,8 @@ namespace UWUVCI_AIO_WPF
         private static readonly string toolsPath = Path.Combine(Directory.GetCurrentDirectory(), "bin", "Tools");
         static string code = null;
         static MainViewModel mvvm;
-        private static bool IsNativeWindows = !MacLinuxHelper.IsRunningUnderWineOrSimilar();
-        private static bool IsLinuxHost = MacLinuxHelper.IsRunningOnLinux();
+        private static readonly bool IsNativeWindows = !MacLinuxHelper.IsRunningUnderWineOrSimilar();
+        private static readonly bool IsLinuxHost = MacLinuxHelper.IsRunningOnLinux();
 
         private static void RunWit(string arguments, bool debug, string functionName, string helperDir = "")
         {
@@ -76,6 +76,7 @@ namespace UWUVCI_AIO_WPF
                 using var proc = new Process();
                 if (!debug)
                     proc.StartInfo.WindowStyle = ProcessWindowStyle.Hidden;
+
                 proc.StartInfo.FileName = Path.Combine(toolsPath, windowsExe);
                 proc.StartInfo.Arguments = arguments;
                 proc.Start();
@@ -94,6 +95,7 @@ namespace UWUVCI_AIO_WPF
 
                 if (!MacLinuxHelper.RunLinuxNativeTool(linuxToolPath, arguments, toolsPath, debug))
                     throw new Exception($"{functionName}: Failed to execute native Linux {linuxBinary}. {MacLinuxHelper.LastLinuxToolError}".Trim());
+
                 return;
             }
 
@@ -149,11 +151,21 @@ namespace UWUVCI_AIO_WPF
 
         private static void RunConvertToIso(string sourcePath, string preferredOutputFileName, string destinationIsoPath, bool debugMode)
         {
-            string converterExe = ResolveToolExecutable("ConvertToISO.exe", "ConvertToIso.exe");
-            if (!File.Exists(converterExe))
-                throw new Exception($"nkit: ConvertToISO.exe was not found in {toolsPath}.");
+            RunNkitConverter("ConvertToISO.exe", "ConvertToIso.exe", "out*.iso", sourcePath, preferredOutputFileName, destinationIsoPath, debugMode);
+        }
 
-            foreach (string staleIso in Directory.GetFiles(toolsPath, "out*.iso"))
+        private static void RunConvertToNKit(string sourcePath, string preferredOutputFileName, string destinationIsoPath, bool debugMode)
+        {
+            RunNkitConverter("ConvertToNKit.exe", "ConvertToNkit.exe", "out*.nkit.iso", sourcePath, preferredOutputFileName, destinationIsoPath, debugMode);
+        }
+
+        private static void RunNkitConverter(string preferredExeName, string fallbackExeName, string searchPattern, string sourcePath, string preferredOutputFileName, string destinationIsoPath, bool debugMode)
+        {
+            string converterExe = ResolveToolExecutable(preferredExeName, fallbackExeName);
+            if (!File.Exists(converterExe))
+                throw new Exception($"nkit: {preferredExeName} was not found in {toolsPath}.");
+
+            foreach (string staleIso in Directory.GetFiles(toolsPath, searchPattern))
             {
                 try { File.Delete(staleIso); } catch { }
             }
@@ -179,7 +191,7 @@ namespace UWUVCI_AIO_WPF
                 process.ErrorDataReceived += (s, e) => { if (e.Data != null) stderr.AppendLine(e.Data); };
 
                 if (!process.Start())
-                    throw new Exception("nkit: Failed to start ConvertToISO.exe.");
+                    throw new Exception($"nkit: Failed to start {preferredExeName}.");
 
                 try { process.StandardInput.Close(); } catch { }
                 process.BeginOutputReadLine();
@@ -191,20 +203,27 @@ namespace UWUVCI_AIO_WPF
             string stdoutText = stdout.ToString().Trim();
             string stderrText = stderr.ToString().Trim();
             if (!string.IsNullOrEmpty(stdoutText))
-                Logger.Log($"ConvertToISO.exe stdout: {stdoutText}");
+                Logger.Log($"{preferredExeName} stdout: {stdoutText}");
             if (!string.IsNullOrEmpty(stderrText))
-                Logger.Log($"ConvertToISO.exe stderr: {stderrText}");
+                Logger.Log($"{preferredExeName} stderr: {stderrText}");
 
             string producedIso = Path.Combine(toolsPath, preferredOutputFileName);
             if (!File.Exists(producedIso))
-                producedIso = Directory.GetFiles(toolsPath, "out*.iso").FirstOrDefault();
+                producedIso = Directory.GetFiles(toolsPath, searchPattern).FirstOrDefault();
+
+            if (string.IsNullOrEmpty(producedIso) || !File.Exists(producedIso))
+            {
+                string cwdCandidate = Path.Combine(Directory.GetCurrentDirectory(), preferredOutputFileName);
+                if (File.Exists(cwdCandidate))
+                    producedIso = cwdCandidate;
+            }
 
             if (string.IsNullOrEmpty(producedIso) || !File.Exists(producedIso))
             {
                 string detail = !string.IsNullOrEmpty(stderrText) ? stderrText : stdoutText;
                 if (detail.Length > 400)
                     detail = detail.Substring(0, 400) + "...";
-                throw new Exception($"nkit: ConvertToISO.exe failed (exit code {exitCode}) converting \"{Path.GetFileName(sourcePath)}\". {detail}".Trim());
+                throw new Exception($"nkit: {preferredExeName} failed (exit code {exitCode}) converting \"{Path.GetFileName(sourcePath)}\". {detail}".Trim());
             }
 
             string destDir = Path.GetDirectoryName(destinationIsoPath);
@@ -215,6 +234,19 @@ namespace UWUVCI_AIO_WPF
                 File.Delete(destinationIsoPath);
 
             File.Move(producedIso, destinationIsoPath);
+        }
+
+        private static string FindMainDolInExtractedTemp()
+        {
+            string tempExtractDir = Path.Combine(tempPath, "TEMP");
+            string standardPath = Path.Combine(tempExtractDir, "DATA", "sys", "main.dol");
+            if (File.Exists(standardPath))
+                return standardPath;
+
+            if (!Directory.Exists(tempExtractDir))
+                return null;
+
+            return Directory.GetFiles(tempExtractDir, "main.dol", SearchOption.AllDirectories).FirstOrDefault();
         }
 
         /*
@@ -604,6 +636,7 @@ namespace UWUVCI_AIO_WPF
         private static void SharedWitAndNFS2ISO2NFS(string savedir, MainViewModel mvm, string functionName)
         {
             RunWit($"copy \"{Path.Combine(tempPath, "TempBase")}\" --DEST \"{Path.Combine(tempPath, "game.iso")}\" -ovv --links --iso", mvm.debug, functionName);
+
             if (!File.Exists(Path.Combine(tempPath, "game.iso")))
             {
                 Console.Clear();
@@ -611,6 +644,7 @@ namespace UWUVCI_AIO_WPF
             }
 
             mvvm.Progress = 50;
+
             mvm.msg = "Replacing TIK and TMD...";
             RunWit($"extract \"{Path.Combine(tempPath, "game.iso")}\" --psel data --files +tmd.bin --files +ticket.bin --DEST \"{Path.Combine(tempPath, "TIKTMD")}\" -vv1", mvm.debug, functionName);
 
@@ -649,41 +683,47 @@ namespace UWUVCI_AIO_WPF
             File.Move(Path.Combine(tempPath, "game.iso"), Path.Combine(baseRomPath, "content", "game.iso"));
             File.Copy(Path.Combine(toolsPath, "nfs2iso2nfs.exe"), Path.Combine(baseRomPath, "content", "nfs2iso2nfs.exe"));
             Directory.SetCurrentDirectory(Path.Combine(baseRomPath, "content"));
-            using (Process iso2nfs = new Process())
+            try
             {
-                if (!mvm.debug)
-                    iso2nfs.StartInfo.WindowStyle = ProcessWindowStyle.Hidden;
-
-                iso2nfs.StartInfo.FileName = "nfs2iso2nfs.exe";
-
-                if (functionName != "GCN")
+                using (Process iso2nfs = new Process())
                 {
-                    string pass = "-passthrough ";
-                    string extra = "";
-                    if (mvm.passtrough != true)
-                        pass = "";
-                    if (mvm.Index == 2)
-                        extra = "-horizontal ";
-                    if (mvm.Index == 3) 
-                        extra = "-wiimote ";
-                    if (mvm.Index == 4)
-                        extra = "-instantcc ";
-                    if (mvm.Index == 5)
-                        extra = "-nocc ";
-                    if (mvm.LR)
-                        extra += "-lrpatch ";
+                    if (!mvm.debug)
+                        iso2nfs.StartInfo.WindowStyle = ProcessWindowStyle.Hidden;
 
-                    iso2nfs.StartInfo.Arguments = $"-enc -homebrew {extra}{pass}-iso game.iso";
+                    iso2nfs.StartInfo.FileName = "nfs2iso2nfs.exe";
+
+                    if (functionName != "GCN")
+                    {
+                        string pass = "-passthrough ";
+                        string extra = "";
+                        if (mvm.passtrough != true)
+                            pass = "";
+                        if (mvm.Index == 2)
+                            extra = "-horizontal ";
+                        if (mvm.Index == 3)
+                            extra = "-wiimote ";
+                        if (mvm.Index == 4)
+                            extra = "-instantcc ";
+                        if (mvm.Index == 5)
+                            extra = "-nocc ";
+                        if (mvm.LR)
+                            extra += "-lrpatch ";
+
+                        iso2nfs.StartInfo.Arguments = $"-enc -homebrew {extra}{pass}-iso game.iso";
+                    }
+                    else
+                        iso2nfs.StartInfo.Arguments = $"-enc -homebrew -passthrough -iso game.iso";
+
+                    iso2nfs.Start();
+                    iso2nfs.WaitForExit();
+                    File.Delete("nfs2iso2nfs.exe");
+                    File.Delete("game.iso");
                 }
-                else
-                    iso2nfs.StartInfo.Arguments = $"-enc -homebrew -passthrough -iso game.iso";
-
-                iso2nfs.Start();
-                iso2nfs.WaitForExit();
-                File.Delete("nfs2iso2nfs.exe");
-                File.Delete("game.iso");
             }
-            Directory.SetCurrentDirectory(savedir);
+            finally
+            {
+                Directory.SetCurrentDirectory(savedir);
+            }
             mvm.Progress = 80;
         }
 
@@ -750,7 +790,6 @@ namespace UWUVCI_AIO_WPF
                     stringBuilder.Append($" --add-section \"{gctFile}\"");
 
                 var witArgs = $"patch \"{mainDolPath}\"" + stringBuilder.ToString();
-
                 RunWstrt(witArgs, mvvm != null && mvvm.debug, consoleName, toolsPath);
             }
             else
@@ -771,15 +810,17 @@ namespace UWUVCI_AIO_WPF
         {
             if (string.IsNullOrEmpty(mvm.GctPath))
                 return;
-;
-            var extraction = Path.Combine(tempPath, "temp");
+
+            var extraction = Path.Combine(tempPath, "TEMP");
 
             mvm.msg = "Patching main.dol with gct file";
             mvm.Progress = 27;
 
             File.Delete(isoPath);
-;
+
             var mainDolPath = Directory.GetFiles(extraction, "main.dol", SearchOption.AllDirectories).FirstOrDefault();
+            if (string.IsNullOrEmpty(mainDolPath))
+                throw new Exception("Wii: Could not find main.dol in extracted disc to apply GCT patch.");
 
             PatchDol(consoleName, mainDolPath, mvm);
         }
@@ -827,11 +868,12 @@ namespace UWUVCI_AIO_WPF
 
                 mvm.Progress = 15;
             }
+
             //GET ROMCODE and change it
             mvm.msg = "Trying to change the Manual...";
             //READ FIRST 4 BYTES
             byte[] chars = new byte[4];
-            FileStream fstrm = new FileStream(Path.Combine(tempPath, "pre.iso"), FileMode.Open);
+            FileStream fstrm = new FileStream(preIsoPath, FileMode.Open);
             fstrm.Read(chars, 0, 4);
             fstrm.Close();
             string procod = ByteArrayToString(chars);
@@ -846,7 +888,7 @@ namespace UWUVCI_AIO_WPF
 
             if (mvm.regionfrii)
             {
-                using FileStream fs = new FileStream(Path.Combine(tempPath, "pre.iso"), FileMode.Open);
+                using FileStream fs = new FileStream(preIsoPath, FileMode.Open);
                 fs.Seek(0x4E003, SeekOrigin.Begin);
                 if (mvm.regionfriius)
                 {
@@ -869,31 +911,31 @@ namespace UWUVCI_AIO_WPF
                 fs.Close();
             }
 
-            var preIso = Path.Combine(tempPath, "pre.iso");
-
             if (mvm.donttrim)
             {
-                witArgs = $"extract \"{preIso}\" --DEST \"{Path.Combine(tempPath, "TEMP")}\" --psel data -vv1";
+                witArgs = $"extract \"{preIsoPath}\" --DEST \"{Path.Combine(tempPath, "TEMP")}\" --psel data -vv1";
                 mvm.msg = "Prepping ROM...";
             }
             else
             {
-                witArgs = $"extract \"{preIso}\" --DEST \"{Path.Combine(tempPath, "TEMP")}\" --psel WHOLE -vv1";
+                witArgs = $"extract \"{preIsoPath}\" --DEST \"{Path.Combine(tempPath, "TEMP")}\" --psel WHOLE -vv1";
                 mvm.msg = "Trimming ROM...";
             }
 
             RunWit(witArgs, mvm.debug, "Wii", toolsPath);
             mvm.Progress = 30;
 
-            GctPatch(mvm, "Wii", Path.Combine(tempPath, "pre.iso"));
+            GctPatch(mvm, "Wii", preIsoPath);
 
             if (dolPatch)
             {
                 mvm.msg = "Patching main.dol file";
                 mvm.Progress = 33;
 
-                var extractionFolder = Path.Combine(tempPath, "TEMP");
-                var mainDolPath = Directory.GetFiles(extractionFolder, "main.dol", SearchOption.AllDirectories).FirstOrDefault();
+                var mainDolPath = FindMainDolInExtractedTemp();
+                if (string.IsNullOrEmpty(mainDolPath))
+                    throw new Exception("Wii: Could not find main.dol to apply deflicker/dithering patch.");
+
                 var output = Path.Combine(Path.GetDirectoryName(mainDolPath), "patched.dol");
 
                 DeflickerDitheringRemover.ProcessFile(mainDolPath, output, mvm.RemoveDeflicker, mvm.RemoveDithering, mvm.HalfVFilter);
@@ -906,9 +948,13 @@ namespace UWUVCI_AIO_WPF
             {
                 mvvm.msg = "Patching ROM (Force CC)...";
                 Console.WriteLine("Patching the ROM to force Classic Controller input");
+                string mainDolPath = FindMainDolInExtractedTemp();
+                if (string.IsNullOrEmpty(mainDolPath))
+                    throw new Exception("Wii: Could not find main.dol for Classic Controller patch.");
+
                 using Process tik = new Process();
                 tik.StartInfo.FileName = Path.Combine(toolsPath, "GetExtTypePatcher.exe");
-                tik.StartInfo.Arguments = $"\"{Path.Combine(tempPath, "TEMP", "DATA", "sys", "main.dol")}\" -nc";
+                tik.StartInfo.Arguments = $"\"{mainDolPath}\" -nc";
                 tik.StartInfo.UseShellExecute = false;
                 tik.StartInfo.CreateNoWindow = true;
                 tik.StartInfo.RedirectStandardOutput = true;
@@ -923,34 +969,43 @@ namespace UWUVCI_AIO_WPF
             if (mvm.Patch)
             {
                 mvm.msg = "Video Patching ROM...";
-                using Process vmc = new Process();
+                string mainDolPath = FindMainDolInExtractedTemp();
+                if (string.IsNullOrEmpty(mainDolPath))
+                    throw new Exception("Wii: Could not find main.dol for video mode patch.");
 
-                File.Copy(Path.Combine(toolsPath, "wii-vmc.exe"), Path.Combine(tempPath, "TEMP", "DATA", "sys", "wii-vmc.exe"));
-                Directory.SetCurrentDirectory(Path.Combine(tempPath, "TEMP", "DATA", "sys"));
+                string dolDir = Path.GetDirectoryName(mainDolPath);
+                string vmcExeDest = Path.Combine(dolDir, "wii-vmc.exe");
+                File.Copy(Path.Combine(toolsPath, "wii-vmc.exe"), vmcExeDest, true);
+                Directory.SetCurrentDirectory(dolDir);
+                try
+                {
+                    using Process vmc = new Process();
+                    vmc.StartInfo.FileName = "wii-vmc.exe";
+                    vmc.StartInfo.Arguments = Path.GetFileName(mainDolPath);
+                    vmc.StartInfo.UseShellExecute = false;
+                    vmc.StartInfo.CreateNoWindow = true;
+                    vmc.StartInfo.RedirectStandardOutput = true;
+                    vmc.StartInfo.RedirectStandardInput = true;
 
-                vmc.StartInfo.FileName = "wii-vmc.exe";
-                vmc.StartInfo.Arguments = "main.dol";
-                vmc.StartInfo.UseShellExecute = false;
-                vmc.StartInfo.CreateNoWindow = true;
-                vmc.StartInfo.RedirectStandardOutput = true;
-                vmc.StartInfo.RedirectStandardInput = true;
+                    vmc.Start();
+                    Thread.Sleep(1000);
+                    vmc.StandardInput.WriteLine("a");
+                    Thread.Sleep(2000);
 
-                vmc.Start();
-                Thread.Sleep(1000);
-                vmc.StandardInput.WriteLine("a");
-                Thread.Sleep(2000);
+                    if (mvm.toPal)
+                        vmc.StandardInput.WriteLine("1");
+                    else
+                        vmc.StandardInput.WriteLine("2");
 
-                if (mvm.toPal)
-                    vmc.StandardInput.WriteLine("1");
-                else
-                    vmc.StandardInput.WriteLine("2");
-
-                Thread.Sleep(2000);
-                vmc.StandardInput.WriteLine();
-                vmc.WaitForExit();
-                File.Delete("wii-vmc.exe");
-
-                Directory.SetCurrentDirectory(savedir);
+                    Thread.Sleep(2000);
+                    vmc.StandardInput.WriteLine();
+                    vmc.WaitForExit();
+                    File.Delete("wii-vmc.exe");
+                }
+                finally
+                {
+                    Directory.SetCurrentDirectory(savedir);
+                }
                 mvm.Progress = 40;
             }
 
@@ -969,16 +1024,15 @@ namespace UWUVCI_AIO_WPF
 
             RunWit(witArgs, mvm.debug, "Wii", toolsPath);
 
-
             Directory.Delete(Path.Combine(tempPath, "TEMP"), true);
-            File.Delete(Path.Combine(tempPath, "pre.iso"));
+            if (File.Exists(preIsoPath))
+                File.Delete(preIsoPath);
 
 
             mvm.Progress = 50;
             mvm.msg = "Replacing TIK and TMD...";
             var gameIso = Path.Combine(tempPath, "game.iso");
             witArgs = $"extract \"{gameIso}\" --psel data --files +tmd.bin --files +ticket.bin --DEST \"{Path.Combine(tempPath, "TIKTMD")}\" -vv1";
-
             RunWit(witArgs, mvm.debug, "Wii", toolsPath);
 
             foreach (string sFile in Directory.GetFiles(Path.Combine(baseRomPath, "code"), "rvlt.*"))
@@ -997,25 +1051,31 @@ namespace UWUVCI_AIO_WPF
             File.Move(Path.Combine(tempPath, "game.iso"), Path.Combine(baseRomPath, "content", "game.iso"));
             File.Copy(Path.Combine(toolsPath, "nfs2iso2nfs.exe"), Path.Combine(baseRomPath, "content", "nfs2iso2nfs.exe"));
             Directory.SetCurrentDirectory(Path.Combine(baseRomPath, "content"));
-            using (Process iso2nfs = new Process())
+            try
             {
-                if (!mvm.debug)
-                    iso2nfs.StartInfo.WindowStyle = ProcessWindowStyle.Hidden;
+                using (Process iso2nfs = new Process())
+                {
+                    if (!mvm.debug)
+                        iso2nfs.StartInfo.WindowStyle = ProcessWindowStyle.Hidden;
 
-                iso2nfs.StartInfo.FileName = "nfs2iso2nfs.exe";
-                string extra = "";
-                if (mvm.Index == 2) { extra = "-horizontal "; }
-                if (mvm.Index == 3) { extra = "-wiimote "; }
-                if (mvm.Index == 4) { extra = "-instantcc "; }
-                if (mvm.Index == 5) { extra = "-nocc "; }
-                if (mvm.LR) { extra += "-lrpatch "; }
-                iso2nfs.StartInfo.Arguments = $"-enc {extra}-iso game.iso";
-                iso2nfs.Start();
-                iso2nfs.WaitForExit();
-                File.Delete("nfs2iso2nfs.exe");
-                File.Delete("game.iso");
+                    iso2nfs.StartInfo.FileName = "nfs2iso2nfs.exe";
+                    string extra = "";
+                    if (mvm.Index == 2) { extra = "-horizontal "; }
+                    if (mvm.Index == 3) { extra = "-wiimote "; }
+                    if (mvm.Index == 4) { extra = "-instantcc "; }
+                    if (mvm.Index == 5) { extra = "-nocc "; }
+                    if (mvm.LR) { extra += "-lrpatch "; }
+                    iso2nfs.StartInfo.Arguments = $"-enc {extra}-iso game.iso";
+                    iso2nfs.Start();
+                    iso2nfs.WaitForExit();
+                    File.Delete("nfs2iso2nfs.exe");
+                    File.Delete("game.iso");
+                }
             }
-            Directory.SetCurrentDirectory(savedir);
+            finally
+            {
+                Directory.SetCurrentDirectory(savedir);
+            }
             mvm.Progress = 80;
         }
         private static void ConvertToIso(string sourcePath, string outputFileName, bool debugMode)
@@ -1026,20 +1086,7 @@ namespace UWUVCI_AIO_WPF
         // Function to handle NKit conversion
         private static void ConvertToNKit(string sourcePath, string outputFileName, bool debugMode)
         {
-            using Process process = new Process();
-            if (!debugMode)
-                process.StartInfo.WindowStyle = ProcessWindowStyle.Hidden;
-
-            process.StartInfo.FileName = Path.Combine(toolsPath, "ConvertToNKit.exe");
-            process.StartInfo.Arguments = $"\"{sourcePath}\"";
-            process.Start();
-            process.WaitForExit();
-
-            string nkitIsoPath = Path.Combine(toolsPath, outputFileName);
-            if (!File.Exists(nkitIsoPath))
-                throw new Exception("NKit conversion failed.");
-
-            File.Move(nkitIsoPath, Path.Combine(tempPath, "TempBase", "files", outputFileName));
+            RunConvertToNKit(sourcePath, outputFileName, Path.Combine(tempPath, "TempBase", "files", outputFileName), debugMode);
         }
 
         private static void GC(string romPath, MainViewModel mvm, bool force)
@@ -1070,160 +1117,34 @@ namespace UWUVCI_AIO_WPF
             mvvm.msg = "Injecting GameCube Game into NintendontBase...";
             if (mvm.donttrim)
             {
-                if (romPath.ToLower().Contains("nkit.iso") || romPath.ToLower().Contains("gcz") || IsNkitHeader(romPath))
-                {
+                if (IsNkitOrGczRom(romPath, mvm))
                     RunConvertToIso(romPath, "out.iso", Path.Combine(tempPath, "TempBase", "files", "game.iso"), mvm.debug);
-                }
                 else
-                {
                     File.Copy(romPath, Path.Combine(tempPath, "TempBase", "files", "game.iso"), true);
-                }
             }
             else
             {
-                if (romPath.ToLower().Contains("iso") || romPath.ToLower().Contains("gcm"))
-                {
-                    //convert to nkit
-                    using (Process wit = new Process())
-                    {
-                        if (!mvm.debug)
-                        {
-
-                            wit.StartInfo.WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden;
-                        }
-                        wit.StartInfo.FileName = Path.Combine(toolsPath, "ConvertToNKit.exe");
-                        wit.StartInfo.Arguments = $"\"{romPath}\"";
-                        wit.Start();
-                        wit.WaitForExit();
-                        if (!File.Exists(Path.Combine(toolsPath, "out.nkit.iso")))
-                        {
-                            throw new Exception("nkit");
-                        }
-                        File.Move(Path.Combine(toolsPath, "out.nkit.iso"), Path.Combine(tempPath, "TempBase", "files", "game.iso"));
-
-                    }
-                    
-                }
+                if (romPath.ToLower().Contains("iso") || romPath.ToLower().Contains("gcm") || romPath.ToLower().Contains("gcz"))
+                    RunConvertToNKit(romPath, "out.nkit.iso", Path.Combine(tempPath, "TempBase", "files", "game.iso"), mvm.debug);
                 else
-                {
-                    if (romPath.ToLower().Contains("gcz"))
-                    {
-                        //Convert to nkit.iso
-                        using (Process wit = new Process())
-                        {
-                            if (!mvm.debug)
-                            {
-
-                                wit.StartInfo.WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden;
-                            }
-                            wit.StartInfo.FileName = Path.Combine(toolsPath, "ConvertToNKit.exe");
-                            wit.StartInfo.Arguments = $"\"{romPath}\"";
-                            wit.Start();
-                            wit.WaitForExit();
-                            if (!File.Exists(Path.Combine(toolsPath, "out.nkit.iso")))
-                            {
-                                throw new Exception("nkit");
-                            }
-                            File.Move(Path.Combine(toolsPath, "out.nkit.iso"), Path.Combine(tempPath, "TempBase", "files", "game.iso"));
-
-                        }
-                    }
-                    else
-                    {
-                        File.Copy(romPath, Path.Combine(tempPath, "TempBase", "files", "game.iso"));
-                    }
-                    
-                }
-
+                    File.Copy(romPath, Path.Combine(tempPath, "TempBase", "files", "game.iso"), true);
             }
 
             if (mvm.gc2rom != "" && File.Exists(mvm.gc2rom))
             {
                 if (mvm.donttrim)
                 {
-                    if (mvm.gc2rom.Contains("nkit"))
-                     {
-                         using (Process wit = new Process())
-                         {
-                             if (!mvm.debug)
-                             {
-
-                                 wit.StartInfo.WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden;
-                             }
-                             wit.StartInfo.FileName = Path.Combine(toolsPath, "ConvertToIso.exe");
-                             wit.StartInfo.Arguments = $"\"{mvm.gc2rom}\"";
-                             wit.Start();
-                             wit.WaitForExit();
-                             if (!File.Exists(Path.Combine(toolsPath, "out(Disc 1).iso")))
-                             {
-                                 throw new Exception("nkit");
-                             }
-                             File.Move(Path.Combine(toolsPath, "out(Disc 1).iso"), Path.Combine(tempPath, "TempBase", "files", "disc2.iso"));
-
-                         }
-                     }
-                     else
-                     {
-                        
-                        
-                            File.Copy(mvm.gc2rom, Path.Combine(tempPath, "TempBase", "files", "disc2.iso"));
-                        
-                        
-                    }
-                }
-                else{
-                    if (mvm.gc2rom.ToLower().Contains("iso") || mvm.gc2rom.ToLower().Contains("gcm"))
-                    {
-                        //convert to nkit
-                        using (Process wit = new Process())
-                        {
-                            if (!mvm.debug)
-                            {
-
-                                wit.StartInfo.WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden;
-                            }
-                            wit.StartInfo.FileName = Path.Combine(toolsPath, "ConvertToNKit.exe");
-                            wit.StartInfo.Arguments = $"\"{mvm.gc2rom}\"";
-                            wit.Start();
-                            wit.WaitForExit();
-                            if (!File.Exists(Path.Combine(toolsPath, "out(Disc 1).nkit.iso")))
-                            {
-                                throw new Exception("nkit");
-                            }
-                            File.Move(Path.Combine(toolsPath, "out(Disc 1).nkit.iso"), Path.Combine(tempPath, "TempBase", "files", "disc2.iso"));
-
-                        }
-                    }
+                    if (IsNkitOrGczRom(mvm.gc2rom, null))
+                        RunConvertToIso(mvm.gc2rom, "out(Disc 1).iso", Path.Combine(tempPath, "TempBase", "files", "disc2.iso"), mvm.debug);
                     else
-                    {
-                        if (romPath.ToLower().Contains("gcz"))
-                        {
-                            //Convert to nkit.iso
-                            using (Process wit = new Process())
-                            {
-                                if (!mvm.debug)
-                                {
-
-                                    wit.StartInfo.WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden;
-                                }
-                                wit.StartInfo.FileName = Path.Combine(toolsPath, "ConvertToNKit.exe");
-                                wit.StartInfo.Arguments = $"\"{romPath}\"";
-                                wit.Start();
-                                wit.WaitForExit();
-                                if (!File.Exists(Path.Combine(toolsPath, "out(Disc 1).nkit.iso")))
-                                {
-                                    throw new Exception("nkit");
-                                }
-                                File.Move(Path.Combine(toolsPath, "out(Disc 1).nkit.iso"), Path.Combine(tempPath, "TempBase", "files", "disc2.iso"));
-
-                            }
-                        }
-                        else
-                        {
-                            File.Copy(romPath, Path.Combine(tempPath, "TempBase", "files", "disc2.iso"));
-                        }
-                    }
-                    
+                        File.Copy(mvm.gc2rom, Path.Combine(tempPath, "TempBase", "files", "disc2.iso"), true);
+                }
+                else
+                {
+                    if (mvm.gc2rom.ToLower().Contains("iso") || mvm.gc2rom.ToLower().Contains("gcm") || mvm.gc2rom.ToLower().Contains("gcz"))
+                        RunConvertToNKit(mvm.gc2rom, "out(Disc 1).nkit.iso", Path.Combine(tempPath, "TempBase", "files", "disc2.iso"), mvm.debug);
+                    else
+                        File.Copy(mvm.gc2rom, Path.Combine(tempPath, "TempBase", "files", "disc2.iso"), true);
                 }
             }
             var args = $"copy \"{Path.Combine(tempPath, "TempBase")}\" --DEST \"{Path.Combine(tempPath, "game.iso")}\" -ovv --links --iso";
@@ -1277,21 +1198,26 @@ namespace UWUVCI_AIO_WPF
             File.Move(Path.Combine(tempPath, "game.iso"), Path.Combine(baseRomPath, "content", "game.iso"));
             File.Copy(Path.Combine(toolsPath, "nfs2iso2nfs.exe"), Path.Combine(baseRomPath, "content", "nfs2iso2nfs.exe"));
             Directory.SetCurrentDirectory(Path.Combine(baseRomPath, "content"));
-            using (Process iso2nfs = new Process())
+            try
             {
-                if (!mvm.debug)
+                using (Process iso2nfs = new Process())
                 {
-                   
-                    iso2nfs.StartInfo.WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden;
+                    if (!mvm.debug)
+                    {
+                        iso2nfs.StartInfo.WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden;
+                    }
+                    iso2nfs.StartInfo.FileName = "nfs2iso2nfs.exe";
+                    iso2nfs.StartInfo.Arguments = $"-enc -homebrew -passthrough -iso game.iso";
+                    iso2nfs.Start();
+                    iso2nfs.WaitForExit();
+                    File.Delete("nfs2iso2nfs.exe");
+                    File.Delete("game.iso");
                 }
-                iso2nfs.StartInfo.FileName = "nfs2iso2nfs.exe";
-                iso2nfs.StartInfo.Arguments = $"-enc -homebrew -passthrough -iso game.iso";
-                iso2nfs.Start();
-                iso2nfs.WaitForExit();
-                File.Delete("nfs2iso2nfs.exe");
-                File.Delete("game.iso");
             }
-            Directory.SetCurrentDirectory(savedir);
+            finally
+            {
+                Directory.SetCurrentDirectory(savedir);
+            }
             mvm.Progress = 80;
             
         }

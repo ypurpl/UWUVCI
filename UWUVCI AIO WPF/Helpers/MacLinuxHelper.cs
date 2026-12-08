@@ -1,4 +1,4 @@
-﻿using Microsoft.Win32;
+using Microsoft.Win32;
 using Newtonsoft.Json;
 using System;
 using System.Collections.Generic;
@@ -26,16 +26,22 @@ namespace UWUVCI_AIO_WPF.Helpers
             "UWUVCI V3 Helper Program Required To Continue!" };
 
         [DllImport("ntdll.dll", CallingConvention = CallingConvention.Cdecl)]
+        private static extern IntPtr wine_get_version();
+
+        [DllImport("ntdll.dll", CallingConvention = CallingConvention.Cdecl)]
         private static extern void wine_get_host_version(out IntPtr sysname, out IntPtr release);
 
-        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, CallingConvention = CallingConvention.Cdecl)]
+        [DllImport("kernel32.dll", CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Unicode)]
         private static extern IntPtr wine_get_unix_file_name(string dosPath);
 
-        [DllImport("kernel32.dll", SetLastError = true)]
+        [DllImport("kernel32.dll")]
         private static extern IntPtr GetProcessHeap();
 
-        [DllImport("kernel32.dll", SetLastError = true)]
+        [DllImport("kernel32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool HeapFree(IntPtr hHeap, uint dwFlags, IntPtr lpMem);
+
+        public static string LastLinuxToolError { get; private set; }
 
         public static void WriteFailedStepToJson(string functionName, string toolName, string arguments, string currentDirectory)
         {
@@ -52,6 +58,7 @@ namespace UWUVCI_AIO_WPF.Helpers
             };
 
             List<ToolStep> steps;
+
             if (File.Exists(toolsJsonPath))
                 steps = JsonConvert.DeserializeObject<List<ToolStep>>(File.ReadAllText(toolsJsonPath)) ?? new List<ToolStep>();
             else
@@ -64,10 +71,12 @@ namespace UWUVCI_AIO_WPF.Helpers
         public static void DisplayMessageBoxAboutTheHelper()
         {
             var result = MessageBox.Show(UWUVCIHelperMessage[0], UWUVCIHelperMessage[1], MessageBoxButton.OKCancel, MessageBoxImage.Exclamation);
+
             if (result != MessageBoxResult.OK)
             {
                 string basePath = AppDomain.CurrentDomain.BaseDirectory;
                 string toolsJsonPath = Path.Combine(basePath, "tools.json");
+
                 if (File.Exists(toolsJsonPath))
                     File.Delete(toolsJsonPath);
 
@@ -88,11 +97,7 @@ namespace UWUVCI_AIO_WPF.Helpers
             try
             {
                 if (Environment.OSVersion.Platform == PlatformID.Unix)
-                {
-                    if (File.Exists("/System/Library/CoreServices/SystemVersion.plist"))
-                        return false;
-                    return true;
-                }
+                    return !File.Exists("/System/Library/CoreServices/SystemVersion.plist");
 
                 if (!IsRunningUnderWineOrSimilar())
                     return false;
@@ -186,7 +191,10 @@ namespace UWUVCI_AIO_WPF.Helpers
                 }
 
                 var pendingSegments = new Stack<string>();
-                string current = fullPath.TrimEnd('\\', '/');
+                string current = fullPath;
+                if (current.Length > 3)
+                    current = current.TrimEnd('\\', '/');
+
                 while (!string.IsNullOrEmpty(current))
                 {
                     if (Directory.Exists(current) || File.Exists(current))
@@ -225,8 +233,6 @@ namespace UWUVCI_AIO_WPF.Helpers
             return null;
         }
 
-        public static string LastLinuxToolError { get; private set; }
-
         public static string ConvertWindowsPathToUnixPath(string windowsPath)
         {
             if (string.IsNullOrWhiteSpace(windowsPath))
@@ -235,15 +241,19 @@ namespace UWUVCI_AIO_WPF.Helpers
             if (windowsPath.StartsWith("/"))
                 return windowsPath;
 
-            string fullPath = windowsPath;
+            string normalized = windowsPath.StartsWith(@"\\?\")
+                ? windowsPath.Substring(4)
+                : windowsPath;
+
+            string fullPath = normalized;
             try
             {
-                if (windowsPath.Contains("\\") || (windowsPath.Length >= 2 && windowsPath[1] == ':'))
-                    fullPath = Path.GetFullPath(windowsPath);
+                if (normalized.Contains("\\") || (normalized.Length >= 2 && normalized[1] == ':'))
+                    fullPath = Path.GetFullPath(normalized);
             }
             catch
             {
-                fullPath = windowsPath;
+                fullPath = normalized;
             }
 
             string kernelMapped = TryConvertViaWineKernel(fullPath);
@@ -265,9 +275,10 @@ namespace UWUVCI_AIO_WPF.Helpers
                     proc.StartInfo.CreateNoWindow = true;
                     proc.StartInfo.RedirectStandardOutput = true;
                     proc.StartInfo.RedirectStandardError = true;
+                    proc.StartInfo.StandardOutputEncoding = Encoding.UTF8;
                     if (proc.Start())
                     {
-                        string output = proc.StandardOutput.ReadToEnd().Trim();
+                        string output = proc.StandardOutput.ReadToEnd().TrimEnd('\r', '\n');
                         proc.WaitForExit(5000);
                         if (proc.HasExited && proc.ExitCode == 0 && !string.IsNullOrEmpty(output) && output.StartsWith("/"))
                             return output;
@@ -448,40 +459,42 @@ namespace UWUVCI_AIO_WPF.Helpers
                     try { Directory.Delete(candidateWin, true); } catch { }
                     if (Directory.Exists(@"Z:\tmp"))
                     {
-                        string id = "uwuvci_linux_" + Guid.NewGuid().ToString("N");
-                        runDirWin = Path.Combine(@"Z:\tmp", id);
+                        string dirName = "uwuvci_linux_" + Guid.NewGuid().ToString("N");
+                        runDirWin = Path.Combine(@"Z:\tmp", dirName);
                         Directory.CreateDirectory(runDirWin);
-                        runDirUnix = "/tmp/" + id;
+                        runDirUnix = "/tmp/" + dirName;
+                    }
+                    else
+                    {
+                        stderr = "Unable to create a shared temporary directory between Wine and Linux.";
+                        return false;
                     }
                 }
 
-                if (string.IsNullOrEmpty(runDirWin) || string.IsNullOrEmpty(runDirUnix))
-                {
-                    stderr = "Unable to resolve a temporary POSIX working directory for Wine/Linux execution.";
-                    return false;
-                }
-
                 string runShWin = Path.Combine(runDirWin, "run.sh");
-                string stdoutWin = Path.Combine(runDirWin, "stdout.log");
-                string stderrWin = Path.Combine(runDirWin, "stderr.log");
+                string startedWin = Path.Combine(runDirWin, "started.txt");
+                string stdoutWin = Path.Combine(runDirWin, "stdout.txt");
+                string stderrWin = Path.Combine(runDirWin, "stderr.txt");
                 string doneTmpWin = Path.Combine(runDirWin, "done.tmp");
                 string doneWin = Path.Combine(runDirWin, "done.txt");
 
                 string runShUnix = runDirUnix + "/run.sh";
-                string stdoutUnix = runDirUnix + "/stdout.log";
-                string stderrUnix = runDirUnix + "/stderr.log";
+                string startedUnix = runDirUnix + "/started.txt";
+                string stdoutUnix = runDirUnix + "/stdout.txt";
+                string stderrUnix = runDirUnix + "/stderr.txt";
                 string doneTmpUnix = runDirUnix + "/done.tmp";
                 string doneUnix = runDirUnix + "/done.txt";
 
                 var sb = new StringBuilder();
                 sb.Append("#!/bin/sh\n");
-                sb.Append("exec </dev/null >").Append(EscapePosixSingleQuote(stdoutUnix))
-                  .Append(" 2>").Append(EscapePosixSingleQuote(stderrUnix)).Append("\n");
-                sb.Append("__uwuvci_done_tmp=").Append(EscapePosixSingleQuote(doneTmpUnix)).Append("\n");
-                sb.Append("__uwuvci_done_final=").Append(EscapePosixSingleQuote(doneUnix)).Append("\n");
                 sb.Append("__uwuvci_rc=1\n");
+                sb.Append("__uwuvci_done_tmp=").Append(EscapePosixSingleQuote(doneTmpUnix)).Append('\n');
+                sb.Append("__uwuvci_done_final=").Append(EscapePosixSingleQuote(doneUnix)).Append('\n');
                 sb.Append("trap 'printf \"%d\\n\" \"$__uwuvci_rc\" >\"$__uwuvci_done_tmp\" && mv -f \"$__uwuvci_done_tmp\" \"$__uwuvci_done_final\"' EXIT\n");
-                sb.Append(scriptBody.Replace("\r\n", "\n")).Append("\n");
+                sb.Append(": > ").Append(EscapePosixSingleQuote(startedUnix)).Append('\n');
+                sb.Append("exec 1>").Append(EscapePosixSingleQuote(stdoutUnix))
+                  .Append(" 2>").Append(EscapePosixSingleQuote(stderrUnix)).Append('\n');
+                sb.Append(scriptBody.Replace("\r\n", "\n")).Append('\n');
                 sb.Append("__uwuvci_rc=$?\n");
                 sb.Append("exit \"$__uwuvci_rc\"\n");
 
@@ -505,9 +518,9 @@ namespace UWUVCI_AIO_WPF.Helpers
                         proc.StartInfo.CreateNoWindow = true;
                         proc.StartInfo.WindowStyle = ProcessWindowStyle.Hidden;
 
-                        // Note: under Wine, NtCreateUserProcess returns a NULL handle for native ELF
-                        // binaries (fork_and_exec), so proc.Start() returns false even when /bin/sh
-                        // started cleanly. Never call WaitForExit/ExitCode unless Start() returned true.
+                        // Under Wine, launching a native ELF binary via Process.Start() can return
+                        // false with no Win32 process handle even when fork_and_exec succeeded.
+                        // Never touch WaitForExit/ExitCode unless Start() returned true.
                         bool hasHandle = proc.Start();
                         launched = true;
 
@@ -522,11 +535,15 @@ namespace UWUVCI_AIO_WPF.Helpers
                             }
                             catch (InvalidOperationException)
                             {
-                                // Fall through to done.txt polling
+                                hasHandle = false;
                             }
                         }
 
                         var sw = Stopwatch.StartNew();
+                        const int startupGraceMs = 15000;
+                        const int postExitFlushMs = 2000;
+                        var postExitSw = hasHandle ? Stopwatch.StartNew() : null;
+
                         while (!File.Exists(doneWin))
                         {
                             if (timeoutMs > 0 && sw.ElapsedMilliseconds >= timeoutMs)
@@ -534,6 +551,25 @@ namespace UWUVCI_AIO_WPF.Helpers
                                 stderr = $"Timed out waiting for Linux command after {timeoutMs} ms.";
                                 return false;
                             }
+
+                            if (!hasHandle && !File.Exists(startedWin) && sw.ElapsedMilliseconds >= startupGraceMs)
+                            {
+                                stderr = $"POSIX shell '{shBin}' did not start within {startupGraceMs} ms.";
+                                return false;
+                            }
+
+                            if (postExitSw != null && postExitSw.ElapsedMilliseconds >= postExitFlushMs && !File.Exists(startedWin))
+                            {
+                                stderr = $"POSIX shell '{shBin}' exited without starting command.";
+                                return false;
+                            }
+
+                            if (postExitSw != null && postExitSw.ElapsedMilliseconds >= postExitFlushMs && proc.HasExited)
+                            {
+                                // Handle exited before trap wrote done.txt (abnormal termination)
+                                break;
+                            }
+
                             Thread.Sleep(50);
                         }
 
@@ -563,6 +599,12 @@ namespace UWUVCI_AIO_WPF.Helpers
                     string rcText = File.ReadAllText(doneWin, Encoding.UTF8).Trim();
                     if (!int.TryParse(rcText, out exitCode))
                         exitCode = 1;
+                }
+                else
+                {
+                    if (string.IsNullOrWhiteSpace(stderr))
+                        stderr = "Linux command terminated before completion marker was written.";
+                    exitCode = 1;
                 }
 
                 return exitCode == 0;
@@ -634,7 +676,10 @@ namespace UWUVCI_AIO_WPF.Helpers
                 proc.ErrorDataReceived += (s, e) => { if (e.Data != null) stderr.AppendLine(e.Data); };
 
                 if (!proc.Start())
+                {
+                    LastLinuxToolError = $"Failed to start {Path.GetFileName(toolPath)}";
                     return false;
+                }
 
                 proc.BeginOutputReadLine();
                 proc.BeginErrorReadLine();
@@ -644,6 +689,14 @@ namespace UWUVCI_AIO_WPF.Helpers
                     Logger.Log($"{Path.GetFileName(toolPath)} stdout: {stdout}");
                 if (stderr.Length > 0)
                     Logger.Log($"{Path.GetFileName(toolPath)} stderr: {stderr}");
+
+                if (proc.ExitCode != 0)
+                {
+                    string detail = stderr.Length > 0 ? stderr.ToString().Trim() : stdout.ToString().Trim();
+                    if (detail.Length > 400)
+                        detail = detail.Substring(0, 400) + "...";
+                    LastLinuxToolError = $"Exit code {proc.ExitCode}" + (string.IsNullOrEmpty(detail) ? string.Empty : $": {detail}");
+                }
 
                 return proc.ExitCode == 0;
             }
@@ -684,7 +737,18 @@ namespace UWUVCI_AIO_WPF.Helpers
         {
             try
             {
-                // Check for Wine
+                // Check for Wine ntdll export
+                try
+                {
+                    if (wine_get_version() != IntPtr.Zero)
+                        return true;
+                }
+                catch
+                {
+                    // Not running under Wine or export unavailable
+                }
+
+                // Check for Wine registry key
                 using (RegistryKey key = Registry.CurrentUser.OpenSubKey(@"Software\Wine"))
                 {
                     if (key != null)
@@ -710,14 +774,14 @@ namespace UWUVCI_AIO_WPF.Helpers
                 if (!string.IsNullOrEmpty(boxedWinePrefix))
                     return true;
 
-                // Check for PlayOnLinux
-                string polPrefix = Environment.GetEnvironmentVariable("PLAYONLINUX");
-                if (!string.IsNullOrEmpty(polPrefix))
+                // Check for Lutris
+                string lutrisRuntime = Environment.GetEnvironmentVariable("LUTRIS_GAME_UUID");
+                if (!string.IsNullOrEmpty(lutrisRuntime))
                     return true;
 
-                // Check for Lutris
-                string lutrisEnv = Environment.GetEnvironmentVariable("LUTRIS_GAME_UUID");
-                if (!string.IsNullOrEmpty(lutrisEnv))
+                // Check for PlayOnLinux
+                string playOnLinux = Environment.GetEnvironmentVariable("PLAYONLINUX");
+                if (!string.IsNullOrEmpty(playOnLinux))
                     return true;
 
                 // Check for Bottles
@@ -725,18 +789,29 @@ namespace UWUVCI_AIO_WPF.Helpers
                 if (!string.IsNullOrEmpty(bottlesEnv))
                     return true;
 
+                // Check for DXVK
+                string dxvk = Environment.GetEnvironmentVariable("DXVK_LOG_LEVEL");
+                if (!string.IsNullOrEmpty(dxvk))
+                    return true;
+
+                // Check for ReactOS
+                if (Environment.OSVersion.Platform == PlatformID.Win32NT &&
+                    Environment.OSVersion.VersionString.Contains("ReactOS"))
+                    return true;
+
                 // Check for Winetricks
-                string winetricksEnv = Environment.GetEnvironmentVariable("WINETRICKS");
-                if (!string.IsNullOrEmpty(winetricksEnv))
+                string winetricks = Environment.GetEnvironmentVariable("WINETRICKS");
+                if (!string.IsNullOrEmpty(winetricks))
                     return true;
 
                 // Check for Cedega (WineX)
-                string cedegaEnv = Environment.GetEnvironmentVariable("CEDEGA");
-                if (!string.IsNullOrEmpty(cedegaEnv))
+                string cedega = Environment.GetEnvironmentVariable("CEDEGA_PATH");
+                if (!string.IsNullOrEmpty(cedega))
                     return true;
 
                 // Check for common Wine/Proton files
-                if (File.Exists("/usr/bin/wine") || File.Exists("/usr/local/bin/wine") || File.Exists("/usr/bin/proton"))
+                string[] wineFiles = { "/usr/bin/wine", "/usr/local/bin/wine", "/usr/bin/proton", "/usr/local/bin/proton" };
+                if (wineFiles.Any(File.Exists))
                     return true;
             }
             catch (Exception ex)

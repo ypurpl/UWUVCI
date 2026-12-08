@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
@@ -87,12 +87,14 @@ namespace UWUVCI_AIO_WPF.Classes
 
         public static bool IsLinuxNativeTool(string name)
         {
-            return name == "wit-linux" || name == "wstrt-linux";
+            string fileName = Path.GetFileName(name);
+            return fileName == "wit-linux" || fileName == "wstrt-linux";
         }
 
         public static string GetToolDownloadUrl(string name)
         {
-            return IsLinuxNativeTool(name) ? NicoLinuxToolsUrl + name : backupulr + name;
+            string fileName = Path.GetFileName(name);
+            return IsLinuxNativeTool(fileName) ? NicoLinuxToolsUrl + fileName : backupulr + name;
         }
 
         public static string GetToolMd5Url(string name)
@@ -119,12 +121,21 @@ namespace UWUVCI_AIO_WPF.Classes
             string md5File = name + ".md5";
             try
             {
+                try
+                {
+                    ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+                }
+                catch { }
+
                 using (WebClient client = new WebClient())
                 {
                     client.DownloadFile(GetToolMd5Url(name), md5File);
                 }
-                using StreamReader sr = new StreamReader(md5File);
-                md5 = sr.ReadLine()?.Trim();
+
+                using (StreamReader sr = new StreamReader(md5File))
+                {
+                    md5 = sr.ReadLine()?.Trim();
+                }
             }
             catch (Exception ex)
             {
@@ -135,12 +146,19 @@ namespace UWUVCI_AIO_WPF.Classes
             finally
             {
                 if (File.Exists(md5File))
-                    File.Delete(md5File);
+                {
+                    try { File.Delete(md5File); } catch { }
+                }
             }
 
+            if (!File.Exists(name) || string.IsNullOrEmpty(md5))
+                return false;
+
             ret = string.Equals(CalculateMD5(name), md5, StringComparison.OrdinalIgnoreCase);
+
             return ret;
         }
+
 
         public static string CalculateMD5(string filename)
         {
@@ -154,23 +172,28 @@ namespace UWUVCI_AIO_WPF.Classes
         public static List<MissingTool> CheckForMissingTools()
         {
             List<MissingTool> missingTools = new List<MissingTool>();
+
             foreach (string toolName in ToolNames)
             {
                 string path = Path.Combine(FolderName, toolName);
+
                 // Check if the tool exists and has the right MD5 hash
                 if (!DoesToolExist(path))
                     missingTools.Add(new MissingTool(toolName, path));
             }
+
             return missingTools;
         }
+
 
         private static bool DoesToolExist(string path, int retryCount = 0)
         {
             const int MaxRetries = 3;  // Define a maximum number of retries
+
             if (!File.Exists(path))
                 return false;
 
-            if (IsLinuxNativeTool(Path.GetFileName(path)) && MacLinuxHelper.IsRunningOnLinux())
+            if (IsLinuxNativeTool(path) && MacLinuxHelper.IsRunningOnLinux())
                 MacLinuxHelper.EnsureLinuxExecutable(path);
 
             if (path.ToLower().Contains("gba1.zip") || path.ToLower().Contains("gba2.zip"))
@@ -198,6 +221,7 @@ namespace UWUVCI_AIO_WPF.Classes
             }
             return true;
         }
+
     }
 
     public class MissingTool

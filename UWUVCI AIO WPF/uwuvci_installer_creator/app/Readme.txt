@@ -177,7 +177,7 @@ Look for topics by their titles; entry numbers may change as the FAQ is reorgani
 32) Mac/Linux version?
 	This program was built using WPF (Windows Platform Foundation) and that does not natively work on non-Windows platforms.
 	Using the exe, you can run it on Mac/Linux using Wine or some other tool like that. 
-	The program will know if you're running it not on a Windows platform, and will do it's best to help you.
+	When running under Wine on Linux, UWUVCI automatically downloads and runs the native wit-linux and wstrt-linux tools in place of the retired UWUVCI-V3-Helper.
 	UWUVCI V4 will have Mac & Linux support.
 
 33) Where can I find the Log file or the settings file?

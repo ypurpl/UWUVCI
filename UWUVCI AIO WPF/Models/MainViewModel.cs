@@ -1,4 +1,4 @@
-﻿using GameBaseClassLibrary;
+using GameBaseClassLibrary;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -1835,9 +1835,16 @@ namespace UWUVCI_AIO_WPF
                     if (File.Exists(name))
                         File.Delete(name);
 
+                    try
+                    {
+                        ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+                    }
+                    catch { }
+
                     using var client = new WebClient();
                     client.DownloadFile(getDownloadLink(name, true), name);
                 } while (!ToolCheck.IsToolRight(name));
+
                 if (ToolCheck.IsLinuxNativeTool(name) && MacLinuxHelper.IsRunningOnLinux())
                     MacLinuxHelper.EnsureLinuxExecutable(name);
             }
@@ -1854,7 +1861,11 @@ namespace UWUVCI_AIO_WPF
 
                 Environment.Exit(1);
             }
-            Directory.SetCurrentDirectory(olddir);
+            finally
+            {
+                if (!string.IsNullOrEmpty(olddir) && Directory.Exists(olddir))
+                    Directory.SetCurrentDirectory(olddir);
+            }
         }
         private static string getDownloadLink(string toolname, bool tool)
         {
