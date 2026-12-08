@@ -107,7 +107,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: Latest Release
+          name: windows sucks
           body: "Automated Windows Release build from `${{ github.ref_name }}` (`${{ github.sha }}`)."
           files: dist/artifacts/UWUVCI-AIO-WPF-Release.zip
           fail_on_unmatched_files: true
