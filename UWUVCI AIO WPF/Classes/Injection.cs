@@ -100,6 +100,123 @@ namespace UWUVCI_AIO_WPF
             MacLinuxHelper.PrepareAndInformUserOnUWUVCIHelper(functionName, logicalName, arguments, helperDir);
         }
 
+        private static string ResolveToolExecutable(string preferredName, string fallbackName)
+        {
+            string preferred = Path.Combine(toolsPath, preferredName);
+            if (File.Exists(preferred))
+                return preferred;
+
+            string fallback = Path.Combine(toolsPath, fallbackName);
+            if (File.Exists(fallback))
+                return fallback;
+
+            return preferred;
+        }
+
+        private static bool IsNkitHeader(string path)
+        {
+            try
+            {
+                if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+                    return false;
+
+                using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                if (fs.Length < 0x204)
+                    return false;
+
+                byte[] magic = new byte[4];
+                fs.Seek(0x200, SeekOrigin.Begin);
+                if (fs.Read(magic, 0, 4) < 4)
+                    return false;
+
+                return Encoding.ASCII.GetString(magic).Equals("NKIT", StringComparison.OrdinalIgnoreCase);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static bool IsNkitOrGczRom(string romPath, MainViewModel mvm)
+        {
+            string ext = Path.GetExtension(romPath) ?? string.Empty;
+            string fileName = Path.GetFileName(romPath) ?? string.Empty;
+            return (mvm != null && mvm.NKITFLAG)
+                || ext.Equals(".gcz", StringComparison.OrdinalIgnoreCase)
+                || fileName.IndexOf(".nkit.", StringComparison.OrdinalIgnoreCase) >= 0
+                || IsNkitHeader(romPath);
+        }
+
+        private static void RunConvertToIso(string sourcePath, string preferredOutputFileName, string destinationIsoPath, bool debugMode)
+        {
+            string converterExe = ResolveToolExecutable("ConvertToISO.exe", "ConvertToIso.exe");
+            if (!File.Exists(converterExe))
+                throw new Exception($"nkit: ConvertToISO.exe was not found in {toolsPath}.");
+
+            foreach (string staleIso in Directory.GetFiles(toolsPath, "out*.iso"))
+            {
+                try { File.Delete(staleIso); } catch { }
+            }
+
+            if (debugMode)
+                Logger.Log($"Running {converterExe} \"{sourcePath}\" (cwd={toolsPath})");
+
+            var stdout = new StringBuilder();
+            var stderr = new StringBuilder();
+            int exitCode = -1;
+
+            using (var process = new Process())
+            {
+                process.StartInfo.FileName = converterExe;
+                process.StartInfo.Arguments = $"\"{sourcePath}\"";
+                process.StartInfo.WorkingDirectory = toolsPath;
+                process.StartInfo.UseShellExecute = false;
+                process.StartInfo.CreateNoWindow = true;
+                process.StartInfo.RedirectStandardInput = true;
+                process.StartInfo.RedirectStandardOutput = true;
+                process.StartInfo.RedirectStandardError = true;
+                process.OutputDataReceived += (s, e) => { if (e.Data != null) stdout.AppendLine(e.Data); };
+                process.ErrorDataReceived += (s, e) => { if (e.Data != null) stderr.AppendLine(e.Data); };
+
+                if (!process.Start())
+                    throw new Exception("nkit: Failed to start ConvertToISO.exe.");
+
+                try { process.StandardInput.Close(); } catch { }
+                process.BeginOutputReadLine();
+                process.BeginErrorReadLine();
+                process.WaitForExit();
+                exitCode = process.ExitCode;
+            }
+
+            string stdoutText = stdout.ToString().Trim();
+            string stderrText = stderr.ToString().Trim();
+            if (!string.IsNullOrEmpty(stdoutText))
+                Logger.Log($"ConvertToISO.exe stdout: {stdoutText}");
+            if (!string.IsNullOrEmpty(stderrText))
+                Logger.Log($"ConvertToISO.exe stderr: {stderrText}");
+
+            string producedIso = Path.Combine(toolsPath, preferredOutputFileName);
+            if (!File.Exists(producedIso))
+                producedIso = Directory.GetFiles(toolsPath, "out*.iso").FirstOrDefault();
+
+            if (string.IsNullOrEmpty(producedIso) || !File.Exists(producedIso))
+            {
+                string detail = !string.IsNullOrEmpty(stderrText) ? stderrText : stdoutText;
+                if (detail.Length > 400)
+                    detail = detail.Substring(0, 400) + "...";
+                throw new Exception($"nkit: ConvertToISO.exe failed (exit code {exitCode}) converting \"{Path.GetFileName(sourcePath)}\". {detail}".Trim());
+            }
+
+            string destDir = Path.GetDirectoryName(destinationIsoPath);
+            if (!string.IsNullOrEmpty(destDir))
+                Directory.CreateDirectory(destDir);
+
+            if (File.Exists(destinationIsoPath))
+                File.Delete(destinationIsoPath);
+
+            File.Move(producedIso, destinationIsoPath);
+        }
+
         /*
          * GameConsole: Can either be NDS, N64, GBA, NES, SNES or TG16
          * baseRom = Name of the BaseRom, which is the folder name too (example: Super Metroid EU will be saved at the BaseRom path under the folder SMetroidEU, so the BaseRom is in this case SMetroidEU).
@@ -672,10 +789,42 @@ namespace UWUVCI_AIO_WPF
             var witArgs = "";
             var dolPatch = mvm.RemoveDeflicker || mvm.RemoveDithering || mvm.HalfVFilter;
             string savedir = Directory.GetCurrentDirectory();
-            if (new FileInfo(romPath).Extension.Contains("iso"))
+            string preIsoPath = Path.Combine(tempPath, "pre.iso");
+            string romExtension = Path.GetExtension(romPath) ?? string.Empty;
+            bool isWbfs = romExtension.Equals(".wbfs", StringComparison.OrdinalIgnoreCase);
+
+            if (isWbfs)
+            {
+                mvm.msg = "Converting WBFS to ISO...";
+                witArgs = $"copy --source \"{romPath}\" --dest \"{preIsoPath}\" -I";
+                RunWit(witArgs, mvm.debug, "Wii", toolsPath);
+
+                if (!File.Exists(preIsoPath))
+                    throw new Exception("Wii: Failed to convert WBFS image to pre.iso.");
+
+                mvm.Progress = 15;
+            }
+            else if (IsNkitOrGczRom(romPath, mvm))
+            {
+                mvm.msg = "Converting NKIT to ISO...";
+                RunConvertToIso(romPath, "out.iso", preIsoPath, mvm.debug);
+                mvm.Progress = 15;
+            }
+            else if (romExtension.Equals(".iso", StringComparison.OrdinalIgnoreCase))
             {
                 mvm.msg = "Copying ROM...";
-                File.Copy(romPath, Path.Combine(tempPath, "pre.iso"));
+                File.Copy(romPath, preIsoPath, true);
+                mvm.Progress = 15;
+            }
+            else
+            {
+                mvm.msg = "Converting ROM to ISO...";
+                witArgs = $"copy --source \"{romPath}\" --dest \"{preIsoPath}\" -I";
+                RunWit(witArgs, mvm.debug, "Wii", toolsPath);
+
+                if (!File.Exists(preIsoPath))
+                    throw new Exception("nkit");
+
                 mvm.Progress = 15;
             }
             else if (mvm.NKITFLAG || romPath.Contains("nkit") || new FileInfo(romPath).Extension.Contains("wbfs"))
@@ -888,20 +1037,7 @@ namespace UWUVCI_AIO_WPF
         }
         private static void ConvertToIso(string sourcePath, string outputFileName, bool debugMode)
         {
-            using Process process = new Process();
-            if (!debugMode)
-                process.StartInfo.WindowStyle = ProcessWindowStyle.Hidden;
-
-            process.StartInfo.FileName = Path.Combine(toolsPath, "ConvertToIso.exe");
-            process.StartInfo.Arguments = $"\"{sourcePath}\"";
-            process.Start();
-            process.WaitForExit();
-
-            string isoPath = Path.Combine(toolsPath, outputFileName);
-            if (!File.Exists(isoPath))
-                throw new Exception("ISO conversion failed.");
-
-            File.Move(isoPath, Path.Combine(tempPath, "TempBase", "files", "game.iso"));
+            RunConvertToIso(sourcePath, outputFileName, Path.Combine(tempPath, "TempBase", "files", "game.iso"), debugMode);
         }
 
         // Function to handle NKit conversion
@@ -951,56 +1087,13 @@ namespace UWUVCI_AIO_WPF
             mvvm.msg = "Injecting GameCube Game into NintendontBase...";
             if (mvm.donttrim)
             {
-                if (romPath.ToLower().Contains("nkit.iso"))
+                if (romPath.ToLower().Contains("nkit.iso") || romPath.ToLower().Contains("gcz") || IsNkitHeader(romPath))
                 {
-                    using (Process wit = new Process())
-                    {
-                        if (!mvm.debug)
-                        {
-
-                            wit.StartInfo.WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden;
-                        }
-                        wit.StartInfo.FileName = Path.Combine(toolsPath, "ConvertToIso.exe");
-                        wit.StartInfo.Arguments = $"\"{romPath}\"";
-                        wit.Start();
-                        wit.WaitForExit();
-                        if (!File.Exists(Path.Combine(toolsPath, "out.iso")))
-                        {
-                            throw new Exception("nkit");
-                        }
-                        File.Move(Path.Combine(toolsPath, "out.iso"), Path.Combine(tempPath, "TempBase", "files", "game.iso"));
-
-                    }
+                    RunConvertToIso(romPath, "out.iso", Path.Combine(tempPath, "TempBase", "files", "game.iso"), mvm.debug);
                 }
                 else
                 {
-                    if (romPath.ToLower().Contains("gcz"))
-                    {
-                        //Convert to nkit.iso
-                        using (Process wit = new Process())
-                        {
-                            if (!mvm.debug)
-                            {
-
-                                wit.StartInfo.WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden;
-                            }
-                            wit.StartInfo.FileName = Path.Combine(toolsPath, "ConvertToIso.exe");
-                            wit.StartInfo.Arguments = $"\"{romPath}\"";
-                            wit.Start();
-                            wit.WaitForExit();
-                            if (!File.Exists(Path.Combine(toolsPath, "out.iso")))
-                            {
-                                throw new Exception("nkit");
-                            }
-                            File.Move(Path.Combine(toolsPath, "out.iso"), Path.Combine(tempPath, "TempBase", "files", "game.iso"));
-
-                        }
-                    }
-                    else
-                    {
-                        File.Copy(romPath, Path.Combine(tempPath, "TempBase", "files", "game.iso"));
-                    }
-                   
+                    File.Copy(romPath, Path.Combine(tempPath, "TempBase", "files", "game.iso"), true);
                 }
             }
             else
