@@ -93,7 +93,7 @@ namespace UWUVCI_AIO_WPF
                 }
 
                 if (!MacLinuxHelper.RunLinuxNativeTool(linuxToolPath, arguments, toolsPath, debug))
-                    throw new Exception($"{functionName}: Failed to execute native Linux {linuxBinary}.");
+                    throw new Exception($"{functionName}: Failed to execute native Linux {linuxBinary}. {MacLinuxHelper.LastLinuxToolError}".Trim());
                 return;
             }
 
