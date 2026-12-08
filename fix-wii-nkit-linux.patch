@@ -1,0 +1,75 @@
+diff --git a/UWUVCI AIO WPF/Classes/Injection.cs b/UWUVCI AIO WPF/Classes/Injection.cs
+index 680f1d9..68fa9f3 100644
+--- a/UWUVCI AIO WPF/Classes/Injection.cs	
++++ b/UWUVCI AIO WPF/Classes/Injection.cs	
+@@ -667,31 +667,60 @@ namespace UWUVCI_AIO_WPF
+             PatchDol(consoleName, mainDolPath, mvm);
+         }
+ 
++        private static bool IsNkitHeader(string path)
++        {
++            try
++            {
++                if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
++                    return false;
++
++                using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
++                if (fs.Length < 0x204)
++                    return false;
++
++                byte[] magic = new byte[4];
++                fs.Seek(0x200, SeekOrigin.Begin);
++                if (fs.Read(magic, 0, 4) < 4)
++                    return false;
++
++                return Encoding.ASCII.GetString(magic).Equals("NKIT", StringComparison.OrdinalIgnoreCase);
++            }
++            catch
++            {
++                return false;
++            }
++        }
++
+         private static void WII(string romPath, MainViewModel mvm)
+         {
+             var witArgs = "";
+             var dolPatch = mvm.RemoveDeflicker || mvm.RemoveDithering || mvm.HalfVFilter;
+             string savedir = Directory.GetCurrentDirectory();
+-            if (new FileInfo(romPath).Extension.Contains("iso"))
++            string romExtension = new FileInfo(romPath).Extension.ToLowerInvariant();
++            string romFileName = Path.GetFileName(romPath) ?? string.Empty;
++            bool isWbfs = romExtension.Contains("wbfs");
++            bool isNkitOrGcz = !isWbfs && (mvm.NKITFLAG
++                || romFileName.IndexOf(".nkit.", StringComparison.OrdinalIgnoreCase) >= 0
++                || romExtension.Equals(".gcz", StringComparison.OrdinalIgnoreCase)
++                || IsNkitHeader(romPath));
++
++            if (isNkitOrGcz)
++            {
++                throw new Exception("nkit: NKit/GCZ Wii images are not supported by wit-linux. Please convert the dump to a standard .iso or .wbfs first.");
++            }
++            else if (romExtension.Contains("iso"))
+             {
+                 mvm.msg = "Copying ROM...";
+                 File.Copy(romPath, Path.Combine(tempPath, "pre.iso"));
+                 mvm.Progress = 15;
+             }
+-            else if (mvm.NKITFLAG || romPath.Contains("nkit") || new FileInfo(romPath).Extension.Contains("wbfs"))
++            else if (isWbfs)
+             {
+                 witArgs = $"copy --source \"{romPath}\" --dest \"{Path.Combine(tempPath, "pre.iso")}\" -I";
+-                if (mvm.NKITFLAG || romPath.Contains("nkit"))
+-                    mvm.msg = "Converting NKIT to ISO";
+-                else
+-                    mvm.msg = "Converting WBFS to ISO...";
++                mvm.msg = "Converting WBFS to ISO...";
+ 
+                 RunWit(witArgs, mvm.debug, "Wii", toolsPath);
+ 
+-                if (!new FileInfo(romPath).Extension.Contains("wbfs"))
+-                    if (!File.Exists(Path.Combine(tempPath, "pre.iso")))
+-                        throw new Exception("nkit");
+-
+                 mvm.Progress = 15;
+             }
+ 
