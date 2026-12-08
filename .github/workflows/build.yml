@@ -1,0 +1,100 @@
+name: Build Release Artifact
+
+on:
+  push:
+    branches:
+      - "**"
+    tags:
+      - "v*"
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build & Package Release
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Setup NuGet
+        uses: nuget/setup-nuget@v2
+
+      - name: Restore NuGet packages
+        shell: pwsh
+        run: |
+          nuget restore ".\UWUVCI AIO WPF.sln"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build UWUVCI AIO WPF (Release)
+        shell: pwsh
+        run: |
+          msbuild ".\UWUVCI AIO WPF.sln" /t:Build /p:Configuration=Release /m /v:minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build Regression Tests (Release)
+        shell: pwsh
+        run: |
+          msbuild ".\Tests\UWUVCI.RegressionTests.csproj" /t:Build /p:Configuration=Release /m /v:minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run Regression Tests
+        shell: pwsh
+        run: |
+          .\Tests\bin\Release\UWUVCI.RegressionTests.exe .\Tests\artifacts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package Release Artifact
+        shell: pwsh
+        run: |
+          $releaseDir = ".\UWUVCI AIO WPF\bin\Release"
+          $exePath = Join-Path $releaseDir "UWUVCI AIO WPF.exe"
+          if (-not (Test-Path $exePath)) {
+            Write-Error "Expected Release executable not found at $exePath"
+            exit 1
+          }
+
+          $stageDir = ".\dist\UWUVCI-AIO-WPF"
+          $artifactDir = ".\dist\artifacts"
+          New-Item -ItemType Directory -Force -Path $stageDir, $artifactDir | Out-Null
+
+          Get-ChildItem -Path $releaseDir -Force | Where-Object {
+            $_.PSIsContainer -or (($_.Extension -notin @(".pdb", ".xml")) -and ($_.Name -notlike "*.vshost.*"))
+          } | ForEach-Object {
+            Copy-Item -Path $_.FullName -Destination $stageDir -Recurse -Force
+          }
+
+          $zipPath = Join-Path $artifactDir "UWUVCI-AIO-WPF-Release.zip"
+          if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
+          Compress-Archive -Path "$stageDir\*" -DestinationPath $zipPath -CompressionLevel Optimal
+
+          Get-Item $zipPath | Format-List Name, Length, FullName
+
+      - name: Upload Regression Test Artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: regression-test-artifacts
+          path: Tests/artifacts
+          if-no-files-found: ignore
+
+      - name: Upload Release Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: UWUVCI-AIO-WPF-Release
+          path: dist/artifacts/UWUVCI-AIO-WPF-Release.zip
+          if-no-files-found: error
+
+      - name: Create GitHub Release (on version tags)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/artifacts/UWUVCI-AIO-WPF-Release.zip
+          generate_release_notes: true
