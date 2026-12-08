@@ -50,6 +50,7 @@ namespace UWUVCI.RegressionTests
                 Run("NDS pixel-art scaling leaves RenderScale at 1", () => TestNdsJson(80, 2));
                 Run("NDS combined display changes leave RenderScale at 1", () => TestNdsJson(90, 3));
                 Run("NDS defaults leave RenderScale at 1", () => TestNdsJson(80, 0));
+                Run("NKit failure formatter preserves root cause past banner", TestNkitErrorFormatting);
                 RunTutorialUiTests();
             }
             finally
@@ -331,6 +332,35 @@ namespace UWUVCI.RegressionTests
             Check((int)after["configuration"]["Display"]["PixelArtUpscaler"] == pixelArt, "Pixel-art scaling was not updated.");
             Check((string)after["configuration"]["Display"]["Keep"] == "original" &&
                 JToken.DeepEquals(before["Untouched"], after["Untouched"]), "Unrelated JSON was changed.");
+        }
+
+        private static void TestNkitErrorFormatting()
+        {
+            string sampleStdout = string.Join(Environment.NewLine, new[]
+            {
+                "ConvertToISO v1.3, NKit.dll v1.3 :: Nanook",
+                "Processing command line and scanning files...",
+                "Found 1 file",
+                "DAT ENTRIES",
+                "-------------------------------------------------------------------------------",
+                "[  0 redump ]",
+                "[  0 custom ]",
+                "[  0 gametdb]",
+                "!! Add a populated redump dat to match",
+                "X:\\Downloads\\UWUVCI-AIO-WPF-Release\\bin\\Tools\\*.dat",
+                "#####[ 1 / 1 ]#################################################################",
+                "Detail: [MiB: 100.0] 10% complete",
+                "Detail: [MiB: 200.0] 20% complete",
+                "Failed",
+                "-------",
+                "Verification Failed Crc:12345678 - Failed Test Crc:87654321"
+            });
+
+            string detail = Injection.FormatNkitErrorDetail(sampleStdout, "");
+            Check(detail.Contains("Failed"), "NKit error formatter dropped the failure heading.");
+            Check(detail.Contains("Verification Failed"), "NKit error formatter dropped the root cause message.");
+            Check(!detail.Contains("[MiB: 100.0]"), "NKit error formatter kept noisy progress lines.");
+            Check(!detail.Contains("populated redump dat"), "NKit error formatter kept unrelated DAT warning.");
         }
 
         private static byte[] MakeFrameLayout()

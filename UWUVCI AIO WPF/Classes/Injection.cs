@@ -12,6 +12,7 @@ using System.Threading;
 using System.Windows;
 using System.Windows.Threading;
 using System.Xml;
+using System.Xml.Linq;
 using UWUVCI_AIO_WPF.Classes;
 using UWUVCI_AIO_WPF.UI.Windows;
 using Newtonsoft.Json;
@@ -159,81 +160,347 @@ namespace UWUVCI_AIO_WPF
             RunNkitConverter("ConvertToNKit.exe", "ConvertToNkit.exe", "out*.nkit.iso", sourcePath, preferredOutputFileName, destinationIsoPath, debugMode);
         }
 
+        private static void UpsertNkitConfigSetting(XElement root, string sectionName, string key, string value)
+        {
+            XElement section = root.Element(sectionName);
+            if (section == null)
+            {
+                section = new XElement(sectionName);
+                root.Add(section);
+            }
+
+            XElement existing = section.Elements("add")
+                .FirstOrDefault(el => string.Equals((string)el.Attribute("key"), key, StringComparison.OrdinalIgnoreCase));
+            if (existing != null)
+            {
+                existing.SetAttributeValue("value", value);
+            }
+            else
+            {
+                section.Add(new XElement("add", new XAttribute("key", key), new XAttribute("value", value)));
+            }
+        }
+
+        private static void EnsureNkitConfigSections(XElement root)
+        {
+            const string appSettingsSectionType = "System.Configuration.AppSettingsSection, System.Configuration, Version=2.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a";
+            XElement configSections = root.Element("configSections");
+            if (configSections == null)
+            {
+                configSections = new XElement("configSections");
+                root.AddFirst(configSections);
+            }
+
+            foreach (string sectionName in new[]
+            {
+                "gamecube",
+                "wii",
+                "junkIdSubstitutions",
+                "junkStartOffset",
+                "junkRedumpPatch",
+                "preserveFstFileAlignment"
+            })
+            {
+                bool exists = configSections.Elements("section")
+                    .Any(el => string.Equals((string)el.Attribute("name"), sectionName, StringComparison.OrdinalIgnoreCase));
+                if (!exists)
+                {
+                    configSections.Add(new XElement("section",
+                        new XAttribute("name", sectionName),
+                        new XAttribute("type", appSettingsSectionType)));
+                }
+            }
+        }
+
+        private static bool PrepareIsolatedNkitWorkspace(string converterExe, string workDir, string workTempDir)
+        {
+            try
+            {
+                Directory.CreateDirectory(workDir);
+                Directory.CreateDirectory(workTempDir);
+
+                string exeName = Path.GetFileName(converterExe);
+                File.Copy(converterExe, Path.Combine(workDir, exeName), true);
+
+                foreach (string depName in new[] { "NKit.dll", "SharpCompress.dll" })
+                {
+                    string depSrc = Path.Combine(toolsPath, depName);
+                    if (!File.Exists(depSrc))
+                        return false;
+                    File.Copy(depSrc, Path.Combine(workDir, depName), true);
+                }
+
+                string srcConfig = Path.Combine(toolsPath, "NKit.dll.config");
+                XDocument doc = File.Exists(srcConfig)
+                    ? XDocument.Load(srcConfig)
+                    : new XDocument(new XElement("configuration"));
+
+                XElement root = doc.Root ?? new XElement("configuration");
+                if (doc.Root == null)
+                    doc.Add(root);
+
+                EnsureNkitConfigSections(root);
+
+                UpsertNkitConfigSetting(root, "appSettings", "Path", workDir);
+                UpsertNkitConfigSetting(root, "appSettings", "TempPath", workTempDir);
+                UpsertNkitConfigSetting(root, "appSettings", "SummaryLog", "%pth\\NKitSummary.txt");
+                UpsertNkitConfigSetting(root, "appSettings", "EnableSummaryLog", "false");
+                UpsertNkitConfigSetting(root, "appSettings", "FullVerify", "false");
+                UpsertNkitConfigSetting(root, "appSettings", "CalculateHashes", "false");
+                UpsertNkitConfigSetting(root, "appSettings", "RecoveryMatchFailDelete", "false");
+                UpsertNkitConfigSetting(root, "appSettings", "MaskRename", "true");
+                UpsertNkitConfigSetting(root, "appSettings", "TestMode", "false");
+                UpsertNkitConfigSetting(root, "appSettings", "DeleteSource", "false");
+                UpsertNkitConfigSetting(root, "appSettings", "WaitForKeyAfterProcessing", "false");
+                UpsertNkitConfigSetting(root, "appSettings", "OutputLevel", "2");
+                UpsertNkitConfigSetting(root, "appSettings", "DatPathNameGameTdbMask", Path.Combine(toolsPath, "*.txt"));
+
+                foreach (string sectionName in new[] { "gamecube", "wii" })
+                {
+                    UpsertNkitConfigSetting(root, sectionName, "DatPathRedumpMask", Path.Combine(toolsPath, "*.dat"));
+                    UpsertNkitConfigSetting(root, sectionName, "DatPathCustomMask", Path.Combine(toolsPath, "*.dat"));
+                    UpsertNkitConfigSetting(root, sectionName, "RedumpMatchRenameToMask", "%pth\\out%dno.%ext");
+                    UpsertNkitConfigSetting(root, sectionName, "CustomMatchRenameToMask", "%pth\\out%dno.%ext");
+                    UpsertNkitConfigSetting(root, sectionName, "MatchFailRenameToMask", "%pth\\out%dno.%ext");
+                    UpsertNkitConfigSetting(root, sectionName, "RecoveryFilesPath", toolsPath);
+                    UpsertNkitConfigSetting(root, sectionName, "OtherRecoveryFilesPath", toolsPath);
+                }
+
+                UpsertNkitConfigSetting(root, "wii", "NkitRecoveryFilesPath", toolsPath);
+                doc.Save(Path.Combine(workDir, "NKit.dll.config"));
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Logger.Log($"Failed to prepare isolated NKit workspace: {ex.Message}");
+                return false;
+            }
+        }
+
+        internal static string FormatNkitErrorDetail(string stdoutText, string stderrText)
+        {
+            var cleanedLines = new List<string>();
+            if (!string.IsNullOrWhiteSpace(stdoutText))
+            {
+                foreach (string rawLine in stdoutText.Split(new[] { "\r\n", "\n", "\r" }, StringSplitOptions.None))
+                {
+                    string line = rawLine.TrimEnd();
+                    if (string.IsNullOrWhiteSpace(line))
+                        continue;
+
+                    if (line.IndexOf("[MiB:", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                        line.IndexOf("Failed", StringComparison.OrdinalIgnoreCase) < 0 &&
+                        line.IndexOf("Error", StringComparison.OrdinalIgnoreCase) < 0 &&
+                        line.IndexOf("Exception", StringComparison.OrdinalIgnoreCase) < 0)
+                    {
+                        continue;
+                    }
+
+                    cleanedLines.Add(line);
+                }
+            }
+
+            var selected = new List<string>();
+            foreach (string line in cleanedLines)
+            {
+                if (line.StartsWith("!!") &&
+                    line.IndexOf("populated redump dat", StringComparison.OrdinalIgnoreCase) < 0 &&
+                    selected.Count < 4)
+                {
+                    selected.Add(line);
+                }
+            }
+
+            int failureIdx = cleanedLines.FindIndex(l =>
+                string.Equals(l.Trim(), "Failed", StringComparison.OrdinalIgnoreCase) ||
+                l.IndexOf("Unhandled Exception", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                l.IndexOf("Verification Failed", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                l.IndexOf("Missing Recovery data", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                l.IndexOf("Failed processing", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                l.IndexOf("Exception", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                l.TrimStart().StartsWith("Error", StringComparison.OrdinalIgnoreCase));
+
+            if (failureIdx >= 0)
+            {
+                for (int i = failureIdx; i < cleanedLines.Count; i++)
+                {
+                    if (!selected.Contains(cleanedLines[i]))
+                        selected.Add(cleanedLines[i]);
+                }
+            }
+            else
+            {
+                int start = Math.Max(0, cleanedLines.Count - 16);
+                for (int i = start; i < cleanedLines.Count; i++)
+                {
+                    if (!selected.Contains(cleanedLines[i]))
+                        selected.Add(cleanedLines[i]);
+                }
+            }
+
+            var parts = new List<string>();
+            if (!string.IsNullOrWhiteSpace(stderrText))
+                parts.Add(stderrText.Trim());
+            if (selected.Count > 0)
+                parts.Add(string.Join("\n", selected));
+
+            string combined = string.Join("\n", parts).Trim();
+            const int maxDetailChars = 1500;
+            if (combined.Length > maxDetailChars)
+                combined = "..." + combined.Substring(combined.Length - maxDetailChars);
+
+            return combined;
+        }
+
+        private static string FindProducedNkitOutput(string workDir, string workTempDir, string searchPattern, string preferredOutputFileName, string fallbackExtPattern)
+        {
+            string preferred = Path.Combine(workDir, preferredOutputFileName);
+            if (File.Exists(preferred) && new FileInfo(preferred).Length > 0)
+                return preferred;
+
+            if (!Directory.Exists(workDir))
+                return null;
+
+            string normalizedTempDir = string.IsNullOrEmpty(workTempDir)
+                ? null
+                : Path.GetFullPath(workTempDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+
+            foreach (SearchOption option in new[] { SearchOption.TopDirectoryOnly, SearchOption.AllDirectories })
+            {
+                foreach (string pattern in new[] { searchPattern, fallbackExtPattern })
+                {
+                    string match = Directory.GetFiles(workDir, pattern, option)
+                        .FirstOrDefault(f =>
+                        {
+                            if (!string.IsNullOrEmpty(normalizedTempDir) &&
+                                Path.GetFullPath(f).StartsWith(normalizedTempDir, StringComparison.OrdinalIgnoreCase))
+                            {
+                                return false;
+                            }
+
+                            return new FileInfo(f).Length > 0;
+                        });
+                    if (!string.IsNullOrEmpty(match))
+                        return match;
+                }
+            }
+
+            return null;
+        }
+
         private static void RunNkitConverter(string preferredExeName, string fallbackExeName, string searchPattern, string sourcePath, string preferredOutputFileName, string destinationIsoPath, bool debugMode)
         {
             string converterExe = ResolveToolExecutable(preferredExeName, fallbackExeName);
             if (!File.Exists(converterExe))
                 throw new Exception($"nkit: {preferredExeName} was not found in {toolsPath}.");
 
-            foreach (string staleIso in Directory.GetFiles(toolsPath, searchPattern))
+            string workDir = Path.Combine(tempPath, "nkit_work_" + Guid.NewGuid().ToString("N"));
+            string workTempDir = Path.Combine(workDir, "Temp");
+            bool isolated = PrepareIsolatedNkitWorkspace(converterExe, workDir, workTempDir);
+            string effectiveWorkDir = isolated ? workDir : toolsPath;
+            string effectiveExe = isolated ? Path.Combine(workDir, Path.GetFileName(converterExe)) : converterExe;
+            string fallbackExtPattern = preferredOutputFileName.EndsWith(".nkit.iso", StringComparison.OrdinalIgnoreCase) ? "*.nkit.iso" : "*.iso";
+
+            try
             {
-                try { File.Delete(staleIso); } catch { }
+                foreach (string staleIso in Directory.GetFiles(effectiveWorkDir, searchPattern))
+                {
+                    try { File.Delete(staleIso); } catch { }
+                }
+
+                if (debugMode)
+                    Logger.Log($"Running {effectiveExe} \"{sourcePath}\" (cwd={effectiveWorkDir}, isolated={isolated})");
+
+                var stdout = new StringBuilder();
+                var stderr = new StringBuilder();
+                object stdoutSync = new object();
+                object stderrSync = new object();
+                int exitCode = -1;
+
+                using (var process = new Process())
+                {
+                    process.StartInfo.FileName = effectiveExe;
+                    process.StartInfo.Arguments = $"\"{sourcePath}\"";
+                    process.StartInfo.WorkingDirectory = effectiveWorkDir;
+                    process.StartInfo.UseShellExecute = false;
+                    process.StartInfo.CreateNoWindow = true;
+                    process.StartInfo.RedirectStandardInput = true;
+                    process.StartInfo.RedirectStandardOutput = true;
+                    process.StartInfo.RedirectStandardError = true;
+                    if (isolated)
+                    {
+                        process.StartInfo.EnvironmentVariables["TEMP"] = workTempDir;
+                        process.StartInfo.EnvironmentVariables["TMP"] = workTempDir;
+                    }
+                    process.OutputDataReceived += (s, e) =>
+                    {
+                        if (e.Data != null)
+                        {
+                            lock (stdoutSync)
+                                stdout.AppendLine(e.Data);
+                        }
+                    };
+                    process.ErrorDataReceived += (s, e) =>
+                    {
+                        if (e.Data != null)
+                        {
+                            lock (stderrSync)
+                                stderr.AppendLine(e.Data);
+                        }
+                    };
+
+                    if (!process.Start())
+                        throw new Exception($"nkit: Failed to start {preferredExeName}.");
+
+                    try { process.StandardInput.Close(); } catch { }
+                    process.BeginOutputReadLine();
+                    process.BeginErrorReadLine();
+                    process.WaitForExit();
+                    exitCode = process.ExitCode;
+                }
+
+                string stdoutText;
+                string stderrText;
+                lock (stdoutSync)
+                    stdoutText = stdout.ToString().Trim();
+                lock (stderrSync)
+                    stderrText = stderr.ToString().Trim();
+
+                if (!string.IsNullOrEmpty(stdoutText))
+                    Logger.Log($"{preferredExeName} stdout: {stdoutText}");
+                if (!string.IsNullOrEmpty(stderrText))
+                    Logger.Log($"{preferredExeName} stderr: {stderrText}");
+
+                string producedIso = FindProducedNkitOutput(effectiveWorkDir, isolated ? workTempDir : null, searchPattern, preferredOutputFileName, fallbackExtPattern);
+                if (string.IsNullOrEmpty(producedIso) || !File.Exists(producedIso))
+                {
+                    string cwdCandidate = Path.Combine(Directory.GetCurrentDirectory(), preferredOutputFileName);
+                    if (File.Exists(cwdCandidate) && new FileInfo(cwdCandidate).Length > 0)
+                        producedIso = cwdCandidate;
+                }
+
+                if (string.IsNullOrEmpty(producedIso) || !File.Exists(producedIso))
+                {
+                    string detail = FormatNkitErrorDetail(stdoutText, stderrText);
+                    throw new Exception($"nkit: {preferredExeName} failed (exit code {exitCode}) converting \"{Path.GetFileName(sourcePath)}\".\n{detail}".Trim());
+                }
+
+                string destDir = Path.GetDirectoryName(destinationIsoPath);
+                if (!string.IsNullOrEmpty(destDir))
+                    Directory.CreateDirectory(destDir);
+
+                if (File.Exists(destinationIsoPath))
+                    File.Delete(destinationIsoPath);
+
+                File.Move(producedIso, destinationIsoPath);
             }
-
-            if (debugMode)
-                Logger.Log($"Running {converterExe} \"{sourcePath}\" (cwd={toolsPath})");
-
-            var stdout = new StringBuilder();
-            var stderr = new StringBuilder();
-            int exitCode = -1;
-
-            using (var process = new Process())
+            finally
             {
-                process.StartInfo.FileName = converterExe;
-                process.StartInfo.Arguments = $"\"{sourcePath}\"";
-                process.StartInfo.WorkingDirectory = toolsPath;
-                process.StartInfo.UseShellExecute = false;
-                process.StartInfo.CreateNoWindow = true;
-                process.StartInfo.RedirectStandardInput = true;
-                process.StartInfo.RedirectStandardOutput = true;
-                process.StartInfo.RedirectStandardError = true;
-                process.OutputDataReceived += (s, e) => { if (e.Data != null) stdout.AppendLine(e.Data); };
-                process.ErrorDataReceived += (s, e) => { if (e.Data != null) stderr.AppendLine(e.Data); };
-
-                if (!process.Start())
-                    throw new Exception($"nkit: Failed to start {preferredExeName}.");
-
-                try { process.StandardInput.Close(); } catch { }
-                process.BeginOutputReadLine();
-                process.BeginErrorReadLine();
-                process.WaitForExit();
-                exitCode = process.ExitCode;
+                if (isolated && Directory.Exists(workDir))
+                {
+                    try { Directory.Delete(workDir, true); } catch { }
+                }
             }
-
-            string stdoutText = stdout.ToString().Trim();
-            string stderrText = stderr.ToString().Trim();
-            if (!string.IsNullOrEmpty(stdoutText))
-                Logger.Log($"{preferredExeName} stdout: {stdoutText}");
-            if (!string.IsNullOrEmpty(stderrText))
-                Logger.Log($"{preferredExeName} stderr: {stderrText}");
-
-            string producedIso = Path.Combine(toolsPath, preferredOutputFileName);
-            if (!File.Exists(producedIso))
-                producedIso = Directory.GetFiles(toolsPath, searchPattern).FirstOrDefault();
-
-            if (string.IsNullOrEmpty(producedIso) || !File.Exists(producedIso))
-            {
-                string cwdCandidate = Path.Combine(Directory.GetCurrentDirectory(), preferredOutputFileName);
-                if (File.Exists(cwdCandidate))
-                    producedIso = cwdCandidate;
-            }
-
-            if (string.IsNullOrEmpty(producedIso) || !File.Exists(producedIso))
-            {
-                string detail = !string.IsNullOrEmpty(stderrText) ? stderrText : stdoutText;
-                if (detail.Length > 400)
-                    detail = detail.Substring(0, 400) + "...";
-                throw new Exception($"nkit: {preferredExeName} failed (exit code {exitCode}) converting \"{Path.GetFileName(sourcePath)}\". {detail}".Trim());
-            }
-
-            string destDir = Path.GetDirectoryName(destinationIsoPath);
-            if (!string.IsNullOrEmpty(destDir))
-                Directory.CreateDirectory(destDir);
-
-            if (File.Exists(destinationIsoPath))
-                File.Delete(destinationIsoPath);
-
-            File.Move(producedIso, destinationIsoPath);
         }
 
         private static string FindMainDolInExtractedTemp()
