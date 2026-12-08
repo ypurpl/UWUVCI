@@ -827,23 +827,6 @@ namespace UWUVCI_AIO_WPF
 
                 mvm.Progress = 15;
             }
-            else if (mvm.NKITFLAG || romPath.Contains("nkit") || new FileInfo(romPath).Extension.Contains("wbfs"))
-            {
-                witArgs = $"copy --source \"{romPath}\" --dest \"{Path.Combine(tempPath, "pre.iso")}\" -I";
-                if (mvm.NKITFLAG || romPath.Contains("nkit"))
-                    mvm.msg = "Converting NKIT to ISO";
-                else
-                    mvm.msg = "Converting WBFS to ISO...";
-
-                RunWit(witArgs, mvm.debug, "Wii", toolsPath);
-
-                if (!new FileInfo(romPath).Extension.Contains("wbfs"))
-                    if (!File.Exists(Path.Combine(tempPath, "pre.iso")))
-                        throw new Exception("nkit");
-
-                mvm.Progress = 15;
-            }
-
             //GET ROMCODE and change it
             mvm.msg = "Trying to change the Manual...";
             //READ FIRST 4 BYTES
